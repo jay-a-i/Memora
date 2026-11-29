@@ -1,10 +1,11 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 
 /**
  * Monochrome button.
  *
- * Variants differ by background lightness and border weight, never by hue:
- * `solid` is the single primary action, `subtle` and `ghost` recede.
+ * Variants differ by surface and text contrast, never by hue: `solid` is the
+ * single primary action and inverts with the theme, `subtle`, `outline` and
+ * `ghost` recede into the surface behind them.
  */
 
 type Variant = 'solid' | 'subtle' | 'ghost' | 'outline';
@@ -15,17 +16,19 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: Size;
   /** Rendered before the label; decorative, so hidden from assistive tech. */
   icon?: ReactNode;
+  /** Forwarded to the underlying <button> (React 19 ref-as-prop). */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 const VARIANTS: Record<Variant, string> = {
   solid:
-    'bg-grey-900 text-grey-25 border border-grey-900 hover:bg-grey-800 active:bg-grey-950 disabled:bg-grey-300 disabled:border-grey-300 disabled:text-grey-500',
+    'bg-ink text-app border border-ink hover:opacity-90 active:opacity-80 disabled:bg-surface-hover disabled:border-line disabled:text-ink-muted disabled:opacity-100',
   subtle:
-    'bg-grey-150 text-grey-800 border border-grey-200 hover:bg-grey-200 hover:border-grey-300 active:bg-grey-250 disabled:text-grey-400 disabled:hover:bg-grey-150',
+    'bg-surface-raised text-ink border border-line hover:bg-surface-hover active:bg-surface-hover disabled:text-ink-muted disabled:hover:bg-surface-raised',
   outline:
-    'bg-transparent text-grey-700 border border-grey-300 hover:bg-grey-100 hover:text-grey-900 active:bg-grey-150 disabled:text-grey-400 disabled:hover:bg-transparent',
+    'bg-transparent text-ink-soft border border-line hover:bg-surface-hover hover:text-ink active:bg-surface-hover disabled:text-ink-muted disabled:hover:bg-transparent',
   ghost:
-    'bg-transparent text-grey-600 border border-transparent hover:bg-grey-150 hover:text-grey-900 active:bg-grey-200 disabled:text-grey-400 disabled:hover:bg-transparent',
+    'bg-transparent text-ink-soft border border-transparent hover:bg-surface-hover hover:text-ink active:bg-surface-hover disabled:text-ink-muted disabled:hover:bg-transparent',
 };
 
 const SIZES: Record<Size, string> = {
@@ -45,7 +48,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex shrink-0 items-center justify-center rounded-md font-medium transition-colors duration-150 disabled:cursor-not-allowed ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-lg font-medium transition-colors duration-150 disabled:cursor-not-allowed ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
       {...rest}
     >
       {icon}

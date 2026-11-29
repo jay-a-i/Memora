@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import { getSessionHistory } from '../api/chat';
 import { streamChat } from '../utils/sse';
+import { MAX_MESSAGE_CHARS } from '../config';
 import type { ChatMessageDto, RetrievalSource } from '../types/api';
 
 /** A message as the UI needs it: the DTO plus client-only render state. */
@@ -52,6 +53,8 @@ export interface UseChatResult {
   loadingHistory: boolean;
   historyError: ApiError | null;
   sending: boolean;
+  /** True while a session is being created or a turn is being prepared. */
+  preparing: boolean;
   /** Populated while any tool is running. */
   activeTools: ToolActivity[];
   /** Tools that already finished this turn, collapsed into a summary. */
@@ -59,12 +62,16 @@ export interface UseChatResult {
   error: ApiError | null;
   /** True when the last turn was stopped before it finished. */
   interrupted: boolean;
+  /** True when a partial answer is actually visible for the interrupted turn. */
+  hasPartialAnswer: boolean;
   /** True when an unfinished turn exists for the active session. */
   needsResume: boolean;
   /** Cursor for the next older history page; null when nothing is older. */
   nextBeforeSeq: number | null;
   loadingOlder: boolean;
   olderError: ApiError | null;
+  /** A conclusively rejected question, returned for editing. */
+  draft: string | null;
   sendMessage: (question: string) => Promise<void>;
   /** Retries or resumes the pending turn with its original turn_id. */
   retry: () => Promise<void>;
@@ -72,6 +79,7 @@ export interface UseChatResult {
   reload: () => Promise<void>;
   loadOlder: () => Promise<void>;
   clearError: () => void;
+  clearDraft: () => void;
 }
 
 /** Messages fetched per history request. Matches the backend default. */
@@ -119,6 +127,7 @@ function toView(message: ChatMessageDto & { role: 'user' | 'assistant' }): ChatM
     role: message.role,
     content: message.content,
     turnId: message.turn_id,
+    sources: message.sources ?? undefined,
   };
 }
 
@@ -145,6 +154,38 @@ function findUnfinishedTurn(messages: ChatMessageDto[]): ChatMessageDto | null {
   return null;
 }
 
+/** Stable identity for a retrieved source, used to merge repeated events. */
+function sourceKey(source: RetrievalSource): string {
+  if (source.document_id) {
+    return `${source.document_id}:${source.chunk ?? ''}`;
+  }
+  return `${source.label}:${source.chunk ?? ''}`;
+}
+
+/**
+ * Merges a `sources` event into the ones already collected for this turn.
+ *
+ * The agent can run hybrid_search more than once in a turn, so each event adds
+ * to the list rather than replacing it. Order is preserved and duplicates
+ * (same document and chunk) are dropped.
+ */
+function mergeSources(
+  existing: RetrievalSource[] | undefined,
+  incoming: RetrievalSource[],
+): RetrievalSource[] {
+  const merged = [...(existing ?? [])];
+  const seen = new Set(merged.map(sourceKey));
+
+  for (const source of incoming) {
+    const key = sourceKey(source);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(source);
+  }
+
+  return merged;
+}
+
 function toApiError(cause: unknown, fallback: string): ApiError {
   if (cause instanceof ApiError) return cause;
   if (cause instanceof DOMException && cause.name === 'AbortError') {
@@ -162,14 +203,17 @@ export function useChat({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<ApiError | null>(null);
   const [sending, setSending] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [activeTools, setActiveTools] = useState<ToolActivity[]>([]);
   const [completedTools, setCompletedTools] = useState<ToolActivity[]>([]);
   const [error, setError] = useState<ApiError | null>(null);
   const [interrupted, setInterrupted] = useState(false);
+  const [hasPartialAnswer, setHasPartialAnswer] = useState(false);
   const [pendingTurn, setPendingTurnState] = useState<PendingTurn | null>(null);
   const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<ApiError | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const lastQuestionRef = useRef<string | null>(null);
@@ -177,13 +221,23 @@ export function useChat({
   const sendingRef = useRef(false);
   /** True from turn setup until the stream itself takes ownership. */
   const creatingTurnRef = useRef(false);
+  /** True while a session is being created, before any turn is claimed. */
+  const preparingRef = useRef(false);
   const sessionIdRef = useRef<string | null>(sessionId);
   const historyRequestId = useRef(0);
   const olderRequestId = useRef(0);
   /** Invalidates callbacks from a stream that no longer owns the transcript. */
   const runTokenRef = useRef(0);
+  /** Text rendered for the current run, used to describe interruptions accurately. */
+  const streamedTextRef = useRef('');
   /** Set once `reload` exists, so the stream can re-sync after a 409. */
-  const reloadRef = useRef<() => void>(() => {});
+  const reloadRef = useRef<(target?: string) => void>(() => {});
+  /**
+   * A turn whose outcome is unknown (409 or an ambiguous failure). After the
+   * history resync, if the backend never claimed it the question is returned
+   * to the composer instead of being lost.
+   */
+  const resyncRef = useRef<{ turnId: string; question: string } | null>(null);
 
   sessionIdRef.current = sessionId;
 
@@ -200,6 +254,14 @@ export function useChat({
     (history: ChatMessageDto[], targetSession: string) => {
       setMessages(history.filter(isRenderable).map(toView));
 
+      const resync = resyncRef.current;
+      resyncRef.current = null;
+      // A resynced turn that appears in history was claimed by the backend,
+      // even if its answer is still missing or already complete.
+      const resyncClaimed = resync
+        ? history.some((message) => message.turn_id === resync.turnId)
+        : false;
+
       const unfinished = findUnfinishedTurn(history);
       if (unfinished) {
         setPendingTurn({
@@ -208,11 +270,31 @@ export function useChat({
           question: unfinished.content,
         });
         setInterrupted(true);
+        // History stores no partial assistant text, so nothing was retained.
+        setHasPartialAnswer(false);
+
+        if (resync) {
+          // If the failed turn is not the stored unfinished one, it was never
+          // claimed; keep its question editable rather than losing it.
+          if (unfinished.turn_id !== resync.turnId && !resyncClaimed) {
+            setDraft(resync.question);
+          }
+          setError(null);
+        }
+      } else if (resync) {
+        // Nothing is unfinished. Only hand the question back when history
+        // confirms the backend never stored it.
+        setPendingTurn(null);
+        setInterrupted(false);
+        setHasPartialAnswer(false);
+        if (!resyncClaimed) setDraft(resync.question);
+        setError(null);
       } else if (pendingTurnRef.current?.sessionId === targetSession) {
         // The stored transcript no longer has an unfinished turn (for example
         // it completed in another tab), so drop the stale resume prompt.
         setPendingTurn(null);
         setInterrupted(false);
+        setHasPartialAnswer(false);
       }
     },
     [setPendingTurn],
@@ -226,6 +308,7 @@ export function useChat({
       setOlderError(null);
       setNextBeforeSeq(null);
       setLoadingHistory(false);
+      setHasPartialAnswer(false);
       return;
     }
 
@@ -270,8 +353,11 @@ export function useChat({
    * stream. Any other navigation drops the pending marker for the old session;
    * its claimed user message stays in PostgreSQL, so reopening it re-detects
    * the unfinished turn from history.
+   *
+   * A layout effect clears the transcript before paint, so the previous
+   * conversation is never shown under the new session's header.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pending = pendingTurnRef.current;
     const activatingOwnTurn =
       pending !== null &&
@@ -279,6 +365,9 @@ export function useChat({
       (creatingTurnRef.current || sendingRef.current);
     if (activatingOwnTurn) return;
 
+    // Never leave the previous conversation's transcript on screen while the
+    // new one loads.
+    setMessages([]);
     setPendingTurn(null);
 
     runTokenRef.current += 1;
@@ -290,6 +379,7 @@ export function useChat({
     setCompletedTools([]);
     setError(null);
     setInterrupted(false);
+    setHasPartialAnswer(false);
   }, [sessionId, setPendingTurn]);
 
   // Abandon any in-flight stream on unmount so no state update lands after
@@ -301,6 +391,7 @@ export function useChat({
       abortRef.current = null;
       sendingRef.current = false;
       creatingTurnRef.current = false;
+      preparingRef.current = false;
     };
   }, []);
 
@@ -308,16 +399,23 @@ export function useChat({
     async (question: string, turnId: string, targetSessionId: string) => {
       const runToken = ++runTokenRef.current;
       const assistantId = `local-assistant-${turnId}`;
+      const userId = `local-user-${turnId}`;
       const isCurrent = () =>
-        runToken === runTokenRef.current && sessionIdRef.current === targetSessionId;
+        runToken === runTokenRef.current &&
+        // During lazy session creation the URL has not re-rendered yet, so the
+        // session ref can still be null for the turn that is starting. A real
+        // navigation away increments the run token, so null is safe here.
+        (sessionIdRef.current === targetSessionId || sessionIdRef.current === null);
 
       creatingTurnRef.current = false;
       sendingRef.current = true;
       setSending(true);
       setError(null);
       setInterrupted(false);
+      setHasPartialAnswer(false);
       setActiveTools([]);
       setCompletedTools([]);
+      streamedTextRef.current = '';
 
       // Replace any earlier attempt for this turn with one fresh placeholder.
       setMessages((current) => [
@@ -339,9 +437,21 @@ export function useChat({
       /** Appends to the streaming assistant message only. */
       const appendToStream = (text: string) => {
         if (!isCurrent()) return;
+        streamedTextRef.current += text;
         setMessages((current) =>
           current.map((message) =>
             message.id === assistantId ? { ...message, content: message.content + text } : message,
+          ),
+        );
+      };
+
+      /** Drops rendered text at a tool boundary, mirroring chat.py. */
+      const resetStreamText = () => {
+        if (!isCurrent()) return;
+        streamedTextRef.current = '';
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId ? { ...message, content: '' } : message,
           ),
         );
       };
@@ -351,6 +461,17 @@ export function useChat({
         setMessages((current) =>
           current.map((message) =>
             message.id === assistantId ? { ...message, ...patch } : message,
+          ),
+        );
+      };
+
+      const appendSources = (incoming: RetrievalSource[]) => {
+        if (!isCurrent()) return;
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? { ...message, sources: mergeSources(message.sources, incoming) }
+              : message,
           ),
         );
       };
@@ -378,7 +499,7 @@ export function useChat({
                 // (chat.py resets current_parts on tool_start) and keeps only
                 // the final segment. Mirror that here so what is on screen
                 // matches what gets persisted and re-read on reload.
-                patchStream({ content: '' });
+                resetStreamText();
                 setActiveTools((current) => [
                   ...current.filter((tool) => tool.name !== event.name),
                   { name: event.name, status: event.status },
@@ -386,9 +507,8 @@ export function useChat({
                 break;
 
               case 'tool_end':
-                // chat.py resets its accumulated parts on tool_end as well, so
-                // any text rendered before this boundary is not persisted.
-                patchStream({ content: '' });
+                // chat.py resets its accumulated parts on tool_end as well.
+                resetStreamText();
                 setActiveTools((current) => {
                   const finished = current.find((tool) => tool.name === event.name);
                   if (finished) {
@@ -403,7 +523,7 @@ export function useChat({
                 break;
 
               case 'sources':
-                patchStream({ sources: event.sources });
+                appendSources(event.sources);
                 break;
 
               case 'done':
@@ -429,10 +549,14 @@ export function useChat({
           patchStream({ streaming: false });
           setPendingTurn(null);
           setInterrupted(false);
+          setHasPartialAnswer(false);
+          setDraft(null);
         } else if (!sawError) {
           // The connection ended without the backend's done frame, so the
           // stored answer may be incomplete. Keep the turn resumable.
           patchStream({ streaming: false, failed: true });
+          setInterrupted(true);
+          setHasPartialAnswer(streamedTextRef.current.trim().length > 0);
           setError(
             new ApiError(
               'The response ended before it was marked complete. Resume this turn to finish it.',
@@ -449,20 +573,49 @@ export function useChat({
           // and leave the turn pending so it can be resumed.
           patchStream({ streaming: false });
           setInterrupted(true);
+          setHasPartialAnswer(streamedTextRef.current.trim().length > 0);
         } else {
           const apiError = toApiError(cause, 'The response stream was interrupted.');
           patchStream({ streaming: false, failed: true });
           setError(apiError);
 
-          /*
-           * A conflict means the backend did not accept this turn (for
-           * example another tab left an earlier turn unfinished). This turn
-           * was never claimed, so drop its marker and reload the transcript to
-           * discover the turn that actually needs resuming.
-           */
           if (apiError.isConflict) {
+            /*
+             * A conflict means the backend did not accept this turn (for
+             * example another tab left an earlier turn unfinished). This turn
+             * was never claimed, so drop its marker and reload the transcript
+             * to discover the turn that actually needs resuming. The question
+             * is kept as a draft if history confirms it was never stored.
+             */
             setPendingTurn(null);
-            reloadRef.current();
+            setInterrupted(false);
+            setHasPartialAnswer(false);
+            resyncRef.current = { turnId, question };
+            reloadRef.current(targetSessionId);
+          } else if (apiError.isClientRejection) {
+            /*
+             * 400/401/403/404/422 are decided before a turn is claimed. Put
+             * the question back into the composer for editing instead of
+             * leaving a resume marker that can never complete.
+             */
+            if (pendingTurnRef.current?.turnId === turnId) {
+              setPendingTurn(null);
+            }
+            setMessages((current) =>
+              current.filter((message) => message.id !== userId && message.id !== assistantId),
+            );
+            setDraft(question);
+            lastQuestionRef.current = null;
+            setInterrupted(false);
+            setHasPartialAnswer(false);
+          } else {
+            /*
+             * Ambiguous (network failure or server error): the request may
+             * have been claimed before the connection dropped. Resynchronise
+             * with stored history rather than assuming either outcome.
+             */
+            resyncRef.current = { turnId, question };
+            reloadRef.current(targetSessionId);
           }
         }
       } finally {
@@ -486,7 +639,18 @@ export function useChat({
   const sendMessage = useCallback(
     async (question: string) => {
       const trimmed = question.trim();
-      if (!trimmed || sendingRef.current || loadingHistory) return;
+      if (!trimmed || sendingRef.current || preparingRef.current || loadingHistory) return;
+
+      if (trimmed.length > MAX_MESSAGE_CHARS) {
+        setDraft(trimmed);
+        setError(
+          new ApiError(
+            `Messages are limited to ${MAX_MESSAGE_CHARS.toLocaleString()} characters. Shorten this question and send it again.`,
+            422,
+          ),
+        );
+        return;
+      }
 
       /*
        * The backend answers 409 while any earlier turn is unfinished. Block
@@ -505,12 +669,15 @@ export function useChat({
       }
 
       lastQuestionRef.current = trimmed;
+      setDraft(null);
 
       const turnId = newTurnId();
       const userId = `local-user-${turnId}`;
 
       // Mark the turn pending before navigation, so the history fetch that the
       // lazy session creation triggers cannot erase the optimistic question.
+      preparingRef.current = true;
+      setPreparing(true);
       creatingTurnRef.current = true;
       setPendingTurn({ sessionId: sessionIdRef.current, turnId, question: trimmed });
       setMessages((current) => [
@@ -524,6 +691,8 @@ export function useChat({
       } catch (cause) {
         // Nothing reached the backend, so the turn is not resumable: remove
         // the optimistic question and let a normal retry send it fresh.
+        preparingRef.current = false;
+        setPreparing(false);
         creatingTurnRef.current = false;
         setPendingTurn(null);
         setMessages((current) => current.filter((message) => message.id !== userId));
@@ -531,6 +700,8 @@ export function useChat({
         return;
       }
 
+      preparingRef.current = false;
+      setPreparing(false);
       setPendingTurn({ sessionId: targetSessionId, turnId, question: trimmed });
       await runStream(trimmed, turnId, targetSessionId);
     },
@@ -538,7 +709,7 @@ export function useChat({
   );
 
   const retry = useCallback(async () => {
-    if (sendingRef.current) return;
+    if (sendingRef.current || preparingRef.current) return;
 
     const pending = pendingTurnRef.current;
     if (!pending) {
@@ -551,19 +722,31 @@ export function useChat({
 
     let targetSessionId = pending.sessionId;
     if (!targetSessionId) {
+      preparingRef.current = true;
+      setPreparing(true);
       creatingTurnRef.current = true;
       try {
         targetSessionId = await ensureSession();
       } catch (cause) {
+        preparingRef.current = false;
+        setPreparing(false);
         creatingTurnRef.current = false;
         setError(toApiError(cause, 'Could not resume the conversation.'));
         return;
       }
+      preparingRef.current = false;
+      setPreparing(false);
       setPendingTurn({ ...pending, sessionId: targetSessionId });
     }
 
     // A pending turn belongs to its original session; never run it elsewhere.
-    if (targetSessionId !== sessionIdRef.current) return;
+    // A null ref is the lazy-creation window, before navigation re-renders.
+    if (
+      targetSessionId !== sessionIdRef.current &&
+      sessionIdRef.current !== null
+    ) {
+      return;
+    }
 
     setError(null);
     // The user question stays; only the failed/partial answer is replaced.
@@ -580,34 +763,40 @@ export function useChat({
     abortRef.current?.abort();
   }, []);
 
-  const reload = useCallback(async () => {
-    if (!sessionId) return;
+  const reload = useCallback(async (targetOverride?: string) => {
+    // A stream resync knows its session even before lazy navigation lands, so
+    // it can pass the target explicitly.
+    const target = targetOverride ?? sessionIdRef.current;
+    if (!target) return;
 
     const requestId = ++historyRequestId.current;
     setLoadingHistory(true);
     setHistoryError(null);
 
     try {
-      const history = await getSessionHistory(sessionId, { limit: HISTORY_PAGE_SIZE });
-      if (requestId !== historyRequestId.current || sessionIdRef.current !== sessionId) return;
+      const history = await getSessionHistory(target, { limit: HISTORY_PAGE_SIZE });
+      if (requestId !== historyRequestId.current) return;
+      if (sessionIdRef.current !== null && sessionIdRef.current !== target) return;
       setNextBeforeSeq(history.next_before_seq);
-      applyHistory(history.messages, sessionId);
+      applyHistory(history.messages, target);
     } catch (cause) {
-      if (requestId !== historyRequestId.current || sessionIdRef.current !== sessionId) return;
+      if (requestId !== historyRequestId.current) return;
+      if (sessionIdRef.current !== null && sessionIdRef.current !== target) return;
       // Caught rather than thrown: callers use `void reload()` from an event
       // handler, and an unhandled rejection would surface in the console.
       setHistoryError(toApiError(cause, 'Could not load this conversation.'));
     } finally {
       if (requestId === historyRequestId.current) setLoadingHistory(false);
     }
-  }, [sessionId, applyHistory]);
+  }, [applyHistory]);
 
-  reloadRef.current = () => {
-    void reload();
+  reloadRef.current = (target?: string) => {
+    void reload(target);
   };
 
   const loadOlder = useCallback(async () => {
-    if (!sessionId || nextBeforeSeq === null || loadingOlder) return;
+    const target = sessionIdRef.current;
+    if (!target || nextBeforeSeq === null || loadingOlder) return;
 
     const cursor = nextBeforeSeq;
     const requestId = ++olderRequestId.current;
@@ -615,11 +804,11 @@ export function useChat({
     setOlderError(null);
 
     try {
-      const page = await getSessionHistory(sessionId, {
+      const page = await getSessionHistory(target, {
         limit: HISTORY_PAGE_SIZE,
         before_seq: cursor,
       });
-      if (requestId !== olderRequestId.current || sessionIdRef.current !== sessionId) return;
+      if (requestId !== olderRequestId.current || sessionIdRef.current !== target) return;
 
       setNextBeforeSeq(page.next_before_seq);
       setMessages((current) => {
@@ -631,18 +820,20 @@ export function useChat({
         return [...older, ...current];
       });
     } catch (cause) {
-      if (requestId !== olderRequestId.current || sessionIdRef.current !== sessionId) return;
+      if (requestId !== olderRequestId.current || sessionIdRef.current !== target) return;
       setOlderError(toApiError(cause, 'Could not load older messages.'));
     } finally {
       if (requestId === olderRequestId.current) setLoadingOlder(false);
     }
-  }, [sessionId, nextBeforeSeq, loadingOlder]);
+  }, [nextBeforeSeq, loadingOlder]);
 
   const clearError = useCallback(() => setError(null), []);
+  const clearDraft = useCallback(() => setDraft(null), []);
 
   const needsResume =
     pendingTurn !== null &&
     pendingTurn.sessionId === sessionId &&
+    !preparing &&
     !sending &&
     !loadingHistory;
 
@@ -651,19 +842,23 @@ export function useChat({
     loadingHistory,
     historyError,
     sending,
+    preparing,
     activeTools,
     completedTools,
     error,
     interrupted,
+    hasPartialAnswer,
     needsResume,
     nextBeforeSeq,
     loadingOlder,
     olderError,
+    draft,
     sendMessage,
     retry,
     stop,
     reload,
     loadOlder,
     clearError,
+    clearDraft,
   };
 }

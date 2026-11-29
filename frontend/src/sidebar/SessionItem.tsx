@@ -5,8 +5,8 @@ import type { ChatSessionDto } from '../types/api';
 /**
  * One row in the session list.
  *
- * The active session is distinguished by a filled surface, a heavier left
- * rule and full-strength text; inactive rows are muted. No colour is involved.
+ * The active session is distinguished by a raised surface, a subtle left rule
+ * and full-strength text; inactive rows are muted.
  */
 
 interface SessionItemProps {
@@ -48,14 +48,14 @@ export function SessionItem({ session, active, onSelect, onDelete }: SessionItem
 
   return (
     <div
-      className={`group relative flex items-center rounded-md transition-colors ${
-        active ? 'bg-grey-200' : 'hover:bg-grey-150'
+      className={`group relative flex items-center rounded-lg transition-colors ${
+        active ? 'bg-surface-hover' : 'hover:bg-surface-raised'
       }`}
     >
       {active && (
         <span
           aria-hidden="true"
-          className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-grey-600"
+          className="absolute inset-y-2 left-0 w-[2px] rounded-full bg-ink-muted"
         />
       )}
 
@@ -63,16 +63,16 @@ export function SessionItem({ session, active, onSelect, onDelete }: SessionItem
         type="button"
         onClick={() => onSelect(session.id)}
         aria-current={active ? 'page' : undefined}
-        className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md py-2 pl-3 pr-8 text-left"
+        className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-lg py-2 pl-3 pr-8 text-left"
       >
         <span
           className={`w-full truncate text-[13px] leading-tight ${
-            active ? 'font-medium text-grey-900' : 'text-grey-700'
+            active ? 'font-medium text-ink' : 'text-ink-soft'
           }`}
         >
           {label}
         </span>
-        <span className="tabular-nums text-[11px] text-grey-400">
+        <span className="tabular-nums text-[11px] text-ink-muted">
           {relativeTime(session.updated_at)}
         </span>
       </button>

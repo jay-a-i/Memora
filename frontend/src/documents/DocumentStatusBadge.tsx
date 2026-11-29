@@ -17,8 +17,8 @@ interface DocumentStatusBadgeProps {
 export function DocumentStatusBadge({ status, compact = false }: DocumentStatusBadgeProps) {
   if (status === 'COMPLETED') {
     return (
-      <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.07em] text-grey-500">
-        <IconCheck className="h-3 w-3 text-grey-600" />
+      <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.07em] text-ink-muted">
+        <IconCheck className="h-3 w-3 text-ink-soft" />
         {!compact && 'Indexed'}
       </span>
     );
@@ -26,7 +26,7 @@ export function DocumentStatusBadge({ status, compact = false }: DocumentStatusB
 
   if (status === 'FAILED') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-sm border border-grey-400 px-1 py-px text-[10px] font-semibold uppercase tracking-[0.07em] text-grey-800">
+      <span className="inline-flex items-center gap-1 rounded border border-line px-1 py-px text-[10px] font-semibold uppercase tracking-[0.07em] text-ink">
         <IconWarning className="h-3 w-3" />
         {!compact && 'Failed'}
       </span>
@@ -34,8 +34,8 @@ export function DocumentStatusBadge({ status, compact = false }: DocumentStatusB
   }
 
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.07em] text-grey-500">
-      <IconSpinner className="h-3 w-3 animate-spin text-grey-500" />
+    <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.07em] text-ink-muted">
+      <IconSpinner className="h-3 w-3 animate-spin text-ink-muted" />
       {!compact && 'Processing'}
     </span>
   );

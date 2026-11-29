@@ -12,7 +12,12 @@ interface SkeletonProps {
 }
 
 export function Skeleton({ className = '' }: SkeletonProps) {
-  return <div className={`animate-pulse-soft rounded bg-grey-200 ${className}`} aria-hidden="true" />;
+  return (
+    <div
+      className={`animate-pulse-soft rounded-md bg-surface-hover ${className}`}
+      aria-hidden="true"
+    />
+  );
 }
 
 /** Mirrors the rhythm of a streamed assistant answer. */
@@ -59,10 +64,10 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
-      {icon && <div className="mb-3 text-grey-300">{icon}</div>}
-      <p className="text-sm font-medium text-grey-700">{title}</p>
+      {icon && <div className="mb-3 text-ink-muted">{icon}</div>}
+      <p className="text-sm font-medium text-ink">{title}</p>
       {description && (
-        <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-grey-500">{description}</p>
+        <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-ink-soft">{description}</p>
       )}
       {action && <div className="mt-4">{action}</div>}
     </div>

@@ -75,7 +75,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-grey-950/25"
+        className="absolute inset-0 bg-[var(--overlay)]"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -85,20 +85,20 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="relative w-full max-w-md rounded-lg border border-grey-300 bg-grey-25 shadow-[0_16px_40px_-12px_rgb(22_22_22/0.25)] focus:outline-none"
+        className="relative w-full max-w-md rounded-2xl border border-line bg-surface shadow-[0_24px_64px_-24px_rgb(0_0_0/0.55)] focus:outline-none"
       >
-        <header className="flex items-start justify-between gap-4 border-b border-grey-200 px-5 py-4">
+        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-grey-900">{title}</h2>
+            <h2 className="text-sm font-semibold text-ink">{title}</h2>
             {description && (
-              <p className="mt-1 text-xs leading-relaxed text-grey-500">{description}</p>
+              <p className="mt-1 text-xs leading-relaxed text-ink-soft">{description}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="-mr-1 -mt-1 rounded p-1 text-grey-500 transition-colors hover:bg-grey-150 hover:text-grey-900"
+            className="-mr-1 -mt-1 rounded-md p-1 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
           >
             <IconClose className="h-4 w-4" />
           </button>

@@ -60,4 +60,7 @@ export const ALLOWED_EXTENSIONS = ['.pdf', '.txt', '.md', '.docx'] as const;
 /** Mirrors settings.MAX_UPLOAD_BYTES (25 MB). */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
+/** Mirrors ChatMessageInputSchema.content max_length in the backend. */
+export const MAX_MESSAGE_CHARS = 20_000;
+
 export const ACCEPTED_UPLOAD_ATTRIBUTE = ALLOWED_EXTENSIONS.join(',');

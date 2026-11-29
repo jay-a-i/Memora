@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../components/chat/MessageList';
@@ -6,18 +6,20 @@ import { MessageComposer } from '../components/chat/MessageComposer';
 import { ToolActivity } from '../components/chat/ToolActivity';
 import { Button } from '../components/ui/Button';
 import { Notice } from '../components/ui/Notice';
-import { IconMenu } from '../components/ui/Icon';
+import { IconMenu, IconSidebar } from '../components/ui/Icon';
 import { useChat } from '../hooks/useChat';
 import { useSessions } from '../hooks/useSessions';
 import { useDocuments } from '../hooks/useDocuments';
+import { useTheme } from '../hooks/useTheme';
+import { readSidebarCollapsed, writeSidebarCollapsed } from '../utils/preferences';
 import type { ChatSessionDto, DocumentDto } from '../types/api';
 
 /**
  * The conversation workspace.
  *
- * Owns the shell layout, routing between sessions, and the drawer behaviour
- * on narrow screens. Conversation and document state live in hooks so this
- * component stays a composition of parts.
+ * Owns the shell layout, routing between sessions, the collapsible desktop
+ * sidebar and the mobile drawer. Conversation and document state live in
+ * hooks so this component stays a composition of parts.
  */
 
 export function ChatPage() {
@@ -28,11 +30,17 @@ export function ChatPage() {
 
   const sessions = useSessions();
   const documents = useDocuments();
+  const { theme, toggleTheme } = useTheme();
 
   const { createSession, refresh: refreshSessions } = sessions;
   const { initialised, sessions: sessionList, restoreLastSession, rememberSession } = sessions;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed());
+
+  useEffect(() => {
+    writeSidebarCollapsed(collapsed);
+  }, [collapsed]);
 
   /**
    * Resolves the session to stream into, creating one on first send so an
@@ -79,6 +87,67 @@ export function ChatPage() {
     if (sessionId) rememberSession(sessionId);
   }, [sessionId, rememberSession]);
 
+  /*
+   * Drawer behaviour: Escape closes it, focus moves into it on open and
+   * returns to the trigger on close.
+   */
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      // Keep Tab inside the drawer while it is open, matching the modal.
+      const focusable = Array.from(
+        drawerRef.current?.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      ).filter((el) => el.offsetParent !== null);
+      if (focusable.length === 0) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener('keydown', onKeyDown);
+    const raf = requestAnimationFrame(() => {
+      drawerRef.current?.querySelector<HTMLElement>('button')?.focus();
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown);
+      drawerTriggerRef.current?.focus();
+    };
+  }, [drawerOpen]);
+
+  // Crossing into the desktop layout makes the drawer redundant; close it so
+  // it cannot reopen hidden after the viewport shrinks again.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const onChange = () => {
+      if (desktop.matches) setDrawerOpen(false);
+    };
+    desktop.addEventListener('change', onChange);
+    return () => desktop.removeEventListener('change', onChange);
+  }, [drawerOpen]);
+
   function handleNewChat() {
     setDrawerOpen(false);
     navigate('/');
@@ -96,36 +165,57 @@ export function ChatPage() {
   }
 
   const activeTitle =
-    sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New Chat';
+    sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New chat';
+
+  const retryable =
+    chat.error !== null && !chat.error.isClientRejection && !chat.error.isConflict;
+
+  const disabledHint = chat.preparing
+    ? 'Starting the conversation...'
+    : chat.loadingHistory
+      ? 'Loading the conversation...'
+      : 'Finish or resume the current response first';
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-grey-100">
-      {/* Static sidebar from the md breakpoint up. */}
-      <aside className="hidden w-[264px] shrink-0 md:block">
-        <Sidebar
-          sessions={sessions.sessions}
-          activeSessionId={sessionId ?? null}
-          sessionsLoading={sessions.loading}
-          sessionsError={sessions.error}
-          onSelectSession={(id) => navigate(`/c/${id}`)}
-          onDeleteSession={handleDeleteSession}
-          onNewChat={handleNewChat}
-          onRetrySessions={() => void sessions.refresh()}
-          documents={documents.documents}
-          documentsLoading={documents.loading}
-          documentsError={documents.error}
-          uploadRejection={documents.rejection}
-          uploading={documents.uploading}
-          onUpload={documents.upload}
-          onDeleteDocument={handleDeleteDocument}
-          onDismissRejection={documents.dismissRejection}
-          onRetryDocuments={() => void documents.refresh()}
-        />
+    <div className="flex h-full w-full overflow-hidden bg-app">
+      {/* Collapsible static sidebar from the md breakpoint up. */}
+      <aside
+        id="desktop-sidebar"
+        aria-hidden={collapsed || undefined}
+        inert={collapsed || undefined}
+        className={`hidden shrink-0 overflow-hidden transition-[width] duration-200 ease-out md:block ${
+          collapsed ? 'w-0' : 'w-[264px]'
+        }`}
+      >
+        <div className="h-full w-[264px] border-r border-line">
+          <Sidebar
+            sessions={sessions.sessions}
+            activeSessionId={sessionId ?? null}
+            sessionsLoading={sessions.loading}
+            sessionsError={sessions.error}
+            onSelectSession={(id) => navigate(`/c/${id}`)}
+            onDeleteSession={handleDeleteSession}
+            onNewChat={handleNewChat}
+            onRetrySessions={() => void sessions.refresh()}
+            documents={documents.documents}
+            documentsLoading={documents.loading}
+            documentsError={documents.error}
+            uploadRejection={documents.rejection}
+            uploading={documents.uploading}
+            onUpload={documents.upload}
+            onDeleteDocument={handleDeleteDocument}
+            onDismissRejection={documents.dismissRejection}
+            onRetryDocuments={() => void documents.refresh()}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        </div>
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-13 shrink-0 items-center gap-3 border-b border-grey-200 bg-grey-100/80 px-3 py-2.5 backdrop-blur-sm sm:px-5">
+        <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-line bg-app/80 px-2 backdrop-blur-sm sm:px-3">
           <Button
+            ref={drawerTriggerRef}
             variant="ghost"
             size="sm"
             onClick={() => setDrawerOpen(true)}
@@ -135,13 +225,28 @@ export function ChatPage() {
             icon={<IconMenu className="h-4 w-4" />}
           />
 
-          <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-grey-800">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setCollapsed((value) => !value)}
+            aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+            aria-expanded={!collapsed}
+            aria-controls="desktop-sidebar"
+            className="hidden md:inline-flex"
+            icon={<IconSidebar className="h-4 w-4" />}
+          />
+
+          <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-ink">
             {activeTitle}
           </h1>
 
-          {chat.sending && (
-            <span className="shrink-0 text-[11px] text-grey-400" role="status" aria-live="polite">
-              Responding
+          {(chat.sending || chat.preparing) && (
+            <span
+              className="shrink-0 pr-1 text-[11px] text-ink-muted"
+              role="status"
+              aria-live="polite"
+            >
+              {chat.preparing ? 'Starting' : 'Responding'}
             </span>
           )}
         </header>
@@ -168,19 +273,21 @@ export function ChatPage() {
                         ? 'Invalid request'
                         : 'The request failed'
               }
-              onRetry={() => void chat.retry()}
+              onRetry={retryable ? () => void chat.retry() : undefined}
               onDismiss={chat.clearError}
               retryLabel={chat.needsResume ? 'Resume' : 'Retry'}
             >
               {chat.error.message}
-              {chat.interrupted && ' The partial answer above was kept.'}
+              {chat.interrupted && chat.hasPartialAnswer && ' The partial answer above was kept.'}
             </Notice>
           </div>
         )}
 
         {/* Shown when a turn is stopped or recovered from history, so the user
-            always has an explicit way to continue it with the same turn_id. */}
-        {!chat.error && chat.needsResume && (
+            always has an explicit way to continue it with the same turn_id.
+            A conflict notice can coexist: it explains why a send was refused,
+            while this notice offers the action that resolves it. */}
+        {(!chat.error || chat.error.isConflict) && chat.needsResume && (
           <div className="px-3 pt-3 sm:px-5">
             <Notice
               tone="warning"
@@ -189,13 +296,16 @@ export function ChatPage() {
               retryLabel={chat.interrupted ? 'Resume' : 'Retry'}
             >
               {chat.interrupted
-                ? 'The previous turn was stopped before the backend finished. The partial answer above was kept; resume it to complete this turn.'
+                ? chat.hasPartialAnswer
+                  ? 'The previous turn was stopped before the backend finished. The partial answer above was kept; resume it to complete this turn.'
+                  : 'This turn was interrupted and no partial answer was saved. Resume it to generate the response with the same question.'
                 : 'The last turn has no saved answer. Retry it before asking a new question.'}
             </Notice>
           </div>
         )}
 
         <MessageList
+          conversationId={sessionId ?? null}
           messages={chat.messages}
           loading={chat.loadingHistory}
           hasSession={sessionId !== undefined}
@@ -214,7 +324,7 @@ export function ChatPage() {
           }
           emptyAction={
             documents.documents.length === 0 ? (
-              <p className="text-[11px] text-grey-400">
+              <p className="text-[11px] text-ink-muted">
                 Add a document from the sidebar to get started.
               </p>
             ) : undefined
@@ -223,7 +333,10 @@ export function ChatPage() {
 
         <MessageComposer
           streaming={chat.sending}
-          disabled={chat.loadingHistory || chat.needsResume}
+          disabled={chat.loadingHistory || chat.needsResume || chat.preparing}
+          disabledHint={disabledHint}
+          draft={chat.draft}
+          onDraftConsumed={chat.clearDraft}
           onSend={(question) => void chat.sendMessage(question)}
           onStop={chat.stop}
         />
@@ -233,11 +346,17 @@ export function ChatPage() {
       {drawerOpen && (
         <div className="fixed inset-0 z-40 md:hidden">
           <div
-            className="absolute inset-0 bg-grey-950/25"
+            className="absolute inset-0 bg-[var(--overlay)]"
             onClick={() => setDrawerOpen(false)}
             aria-hidden="true"
           />
-          <div className="absolute inset-y-0 left-0 w-[85%] max-w-[300px] shadow-[0_0_40px_-8px_rgb(22_22_22/0.3)]">
+          <div
+            ref={drawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            className="absolute inset-y-0 left-0 w-[85%] max-w-[300px] animate-drawer-in shadow-[0_0_48px_-12px_rgb(0_0_0/0.6)]"
+          >
             <Sidebar
               sessions={sessions.sessions}
               activeSessionId={sessionId ?? null}
@@ -256,6 +375,8 @@ export function ChatPage() {
               onDeleteDocument={handleDeleteDocument}
               onDismissRejection={documents.dismissRejection}
               onRetryDocuments={() => void documents.refresh()}
+              theme={theme}
+              onToggleTheme={toggleTheme}
               onClose={() => setDrawerOpen(false)}
             />
           </div>

@@ -40,7 +40,7 @@ export function SessionList({
           <button
             type="button"
             onClick={onNewChat}
-            className="text-xs font-medium text-grey-700 underline decoration-grey-300 underline-offset-2 transition-colors hover:decoration-grey-700"
+            className="text-xs font-medium text-ink underline decoration-line underline-offset-2 transition-colors hover:decoration-ink"
           >
             Start one now
           </button>

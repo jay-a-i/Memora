@@ -3,9 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="description" content="Memora — a minimalist AI workspace for your personal knowledge base." />
     <title>Memora</title>
+    <script>
+      /*
+       * Apply the saved theme before first paint. Dark is the default and is
+       * never overridden by the operating system preference; only an explicit
+       * light choice stored by the user changes it.
+       */
+      (function () {
+        try {
+          var stored = window.localStorage.getItem('memora.theme');
+          document.documentElement.dataset.theme = stored === 'light' ? 'light' : 'dark';
+        } catch (error) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

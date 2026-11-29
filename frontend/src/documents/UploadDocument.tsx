@@ -49,7 +49,7 @@ export function UploadDocument({ onUpload, uploading, disabled = false }: Upload
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
       className={`px-2 pb-2 pt-1 transition-colors ${
-        dragging ? 'bg-grey-150 outline outline-1 -outline-offset-2 outline-grey-400' : ''
+        dragging ? 'bg-surface-hover outline outline-1 -outline-offset-2 outline-line' : ''
       }`}
     >
       <input
@@ -73,7 +73,7 @@ export function UploadDocument({ onUpload, uploading, disabled = false }: Upload
         {uploading ? 'Uploading' : 'Upload document'}
       </Button>
 
-      <p className="mt-1.5 px-0.5 text-[10px] leading-relaxed text-grey-400">
+      <p className="mt-1.5 px-0.5 text-[10px] leading-relaxed text-ink-muted">
         PDF, TXT, Markdown or DOCX. Drag a file here.
       </p>
     </div>

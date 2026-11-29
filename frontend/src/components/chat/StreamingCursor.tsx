@@ -8,7 +8,7 @@ export function StreamingCursor() {
   return (
     <span
       aria-hidden="true"
-      className="ml-0.5 inline-block h-[1em] w-[2px] translate-y-[0.15em] animate-pulse-soft bg-grey-500 align-baseline"
+      className="ml-0.5 inline-block h-[1em] w-[2px] translate-y-[0.15em] animate-pulse-soft bg-ink-muted align-baseline"
     />
   );
 }

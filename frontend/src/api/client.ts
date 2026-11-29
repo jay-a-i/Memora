@@ -39,6 +39,20 @@ export class ApiError extends Error {
   get isValidationError(): boolean {
     return this.status === 422;
   }
+
+  /**
+   * A request the backend rejected before it could claim a turn. These are
+   * conclusive: the question can be returned to the composer for editing.
+   */
+  get isClientRejection(): boolean {
+    return (
+      this.status === 400 ||
+      this.status === 401 ||
+      this.status === 403 ||
+      this.status === 404 ||
+      this.status === 422
+    );
+  }
 }
 
 function buildUrl(path: string, query?: Record<string, string | number | undefined>): string {

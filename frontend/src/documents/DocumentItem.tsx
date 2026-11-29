@@ -26,18 +26,18 @@ export function DocumentItem({ document, onDelete }: DocumentItemProps) {
 
   return (
     <div
-      className={`group relative flex items-start gap-2.5 rounded-md px-2.5 py-2 transition-colors hover:bg-grey-150 ${
+      className={`group relative flex items-start gap-2.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-raised ${
         // A failed row carries a heavier left rule, its counterpart to the
         // badge's heavier border.
-        failed ? 'border-l-2 border-l-grey-500 bg-grey-100' : 'border-l-2 border-l-transparent'
+        failed ? 'border-l-2 border-l-ink-muted bg-surface-raised' : 'border-l-2 border-l-transparent'
       }`}
     >
-      <IconFile className="mt-0.5 h-4 w-4 shrink-0 text-grey-400" />
+      <IconFile className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
 
       <div className="min-w-0 flex-1">
         <p
           className={`truncate text-[13px] leading-tight ${
-            failed ? 'font-medium text-grey-900' : 'text-grey-700'
+            failed ? 'font-medium text-ink' : 'text-ink-soft'
           }`}
           title={document.filename}
         >
@@ -45,14 +45,14 @@ export function DocumentItem({ document, onDelete }: DocumentItemProps) {
         </p>
 
         <div className="mt-1 flex items-center gap-2">
-          <span className="tabular-nums text-[10px] uppercase tracking-wide text-grey-400">
+          <span className="tabular-nums text-[10px] uppercase tracking-wide text-ink-muted">
             {formatSizeAndType(document)}
           </span>
           <DocumentStatusBadge status={document.status} />
         </div>
 
         {failed && document.error_message && (
-          <p className="mt-1.5 text-[11px] leading-relaxed text-grey-600">
+          <p className="mt-1.5 text-[11px] leading-relaxed text-ink-soft">
             {document.error_message}
           </p>
         )}

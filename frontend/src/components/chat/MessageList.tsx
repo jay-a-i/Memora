@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { MessageItem } from './MessageItem';
 import { Button } from '../ui/Button';
-import { EmptyState, MessageSkeleton } from '../ui/Skeleton';
-import { IconArrowDown, IconSearch } from '../ui/Icon';
+import { MessageSkeleton } from '../ui/Skeleton';
+import { IconArrowDown } from '../ui/Icon';
 import type { ChatMessage } from '../../hooks/useChat';
 
 /**
@@ -14,9 +14,14 @@ import type { ChatMessage } from '../../hooks/useChat';
  *
  * When an older page is prepended, the viewport is shifted by the height that
  * was added above it, so the message the reader was looking at stays put.
+ *
+ * `conversationId` identifies the transcript. A change resets the scroll
+ * state and returns to the newest message, which also covers switching
+ * directly between two existing sessions while the page stays mounted.
  */
 
 interface MessageListProps {
+  conversationId: string | null;
   messages: ChatMessage[];
   loading: boolean;
   hasSession: boolean;
@@ -37,6 +42,7 @@ interface MessageListProps {
 const STICKY_THRESHOLD_PX = 80;
 
 export function MessageList({
+  conversationId,
   messages,
   loading,
   hasSession,
@@ -54,6 +60,7 @@ export function MessageList({
     firstId: string | undefined;
     scrollHeight: number;
   } | null>(null);
+  const conversationRef = useRef(conversationId);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -61,6 +68,18 @@ export function MessageList({
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     setPinned(distance <= STICKY_THRESHOLD_PX);
   }, []);
+
+  /*
+   * A different transcript starts at its newest message. Resetting `pinned`
+   * here is what makes the next message replacement scroll to the bottom even
+   * if the reader had scrolled up in the previous conversation.
+   */
+  useEffect(() => {
+    if (conversationRef.current === conversationId) return;
+    conversationRef.current = conversationId;
+    previous.current = null;
+    setPinned(true);
+  }, [conversationId]);
 
   /*
    * Runs before paint so tokens never appear one frame at the wrong offset.
@@ -105,13 +124,14 @@ export function MessageList({
 
   if (!hasSession) {
     return (
-      <div className="flex flex-1 items-center justify-center">
-        <EmptyState
-          icon={<IconSearch className="h-6 w-6" />}
-          title="Start a conversation"
-          description="Ask a question and Memora will search your uploaded documents to answer it."
-          action={emptyAction}
-        />
+      <div className="flex flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
+        <h2 className="text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">
+          How can I help you today?
+        </h2>
+        <p className="mt-2 max-w-sm text-sm leading-relaxed text-ink-soft">
+          Ask a question and Memora will search your uploaded documents to answer it.
+        </p>
+        {emptyAction && <div className="mt-5">{emptyAction}</div>}
       </div>
     );
   }
@@ -125,7 +145,7 @@ export function MessageList({
         onScroll={onScroll}
         // Manual prepend compensation assumes the browser does no anchoring.
         style={{ overflowAnchor: 'none' }}
-        className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-5"
+        className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-6"
       >
         <div className="mx-auto w-full max-w-3xl">
           {showOlderControl && (
@@ -138,7 +158,7 @@ export function MessageList({
               >
                 {loadingOlder ? 'Loading older messages...' : 'Load older messages'}
               </Button>
-              {olderError && <p className="text-[11px] text-grey-500">{olderError}</p>}
+              {olderError && <p className="text-[11px] text-ink-muted">{olderError}</p>}
             </div>
           )}
 
@@ -150,7 +170,10 @@ export function MessageList({
                 {/* Activity belongs to the turn being produced, so it sits
                     directly above the newest message rather than the top. */}
                 {activitySlot && index === messages.length - 1 && activitySlot}
-                <MessageItem message={message} />
+                <MessageItem
+                  message={message}
+                  animate={message.id.startsWith('local-')}
+                />
               </div>
             ))
           )}
@@ -159,13 +182,13 @@ export function MessageList({
       </div>
 
       {!pinned && messages.length > 0 && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
           <Button
-            variant="outline"
+            variant="subtle"
             size="sm"
             onClick={jumpToLatest}
             icon={<IconArrowDown className="h-3.5 w-3.5" />}
-            className="pointer-events-auto shadow-[0_2px_8px_-2px_rgb(22_22_22/0.18)]"
+            className="pointer-events-auto rounded-full shadow-[0_6px_20px_-8px_rgb(0_0_0/0.5)]"
           >
             Latest
           </Button>

@@ -57,7 +57,7 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
         type="button"
         onClick={() => setExpanded(true)}
         aria-expanded={false}
-        className="mb-2.5 self-start text-[11px] text-grey-400 transition-colors hover:text-grey-700"
+        className="mb-2.5 self-start text-[11px] text-ink-muted transition-colors hover:text-ink"
       >
         {count === 1 ? '1 tool used' : `${count} tools used`}
       </button>
@@ -80,13 +80,15 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
         return (
           <div key={tool.name} className="flex items-center gap-2 text-xs">
             {running ? (
-              <IconSpinner className="h-3 w-3 text-grey-500" />
+              <IconSpinner className="h-3 w-3 text-ink-muted" />
             ) : (
-              <IconSearch className="h-3 w-3 text-grey-400" />
+              <IconSearch className="h-3 w-3 text-ink-muted" />
             )}
             <span
               className={
-                running ? 'font-medium text-grey-600' : 'text-grey-400 line-through decoration-grey-300'
+                running
+                  ? 'font-medium text-ink-soft'
+                  : 'text-ink-muted line-through decoration-line'
               }
             >
               {labelFor(tool.name, tool.status)}
@@ -100,7 +102,7 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
           type="button"
           onClick={() => setExpanded(false)}
           aria-expanded={true}
-          className="self-start text-[11px] text-grey-400 transition-colors hover:text-grey-700"
+          className="self-start text-[11px] text-ink-muted transition-colors hover:text-ink"
         >
           Hide tool activity
         </button>

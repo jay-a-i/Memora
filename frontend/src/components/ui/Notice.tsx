@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
 
 /**
- * Inline failure notice.
+ * Inline notice.
  *
- * Errors are shown with a heavier border, an icon and text weight rather than
- * a colour wash, so failures stay legible within the monochrome palette.
+ * Tone is expressed through border weight and surface level rather than a
+ * colour wash, keeping the palette monochrome in both themes.
  */
 
 type Tone = 'error' | 'warning' | 'info';
@@ -19,10 +19,9 @@ interface NoticeProps {
 }
 
 const TONES: Record<Tone, string> = {
-  // Failure reads as a double-weight border; warnings stay single but softer.
-  error: 'border-grey-400 bg-grey-100',
-  warning: 'border-grey-300 bg-grey-50',
-  info: 'border-grey-200 bg-grey-50',
+  error: 'border-line border-l-ink bg-surface',
+  warning: 'border-line bg-surface',
+  info: 'border-line bg-surface-raised',
 };
 
 export function Notice({
@@ -36,21 +35,15 @@ export function Notice({
   return (
     <div
       role="alert"
-      className={`rounded-md border px-3.5 py-3 ${TONES[tone]} ${
+      className={`rounded-xl border px-3.5 py-3 ${TONES[tone]} ${
         tone === 'error' ? 'border-l-[3px]' : ''
       }`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <p
-            className={`text-xs ${
-              tone === 'error' ? 'font-semibold text-grey-900' : 'font-medium text-grey-700'
-            }`}
-          >
-            {title}
-          </p>
+          <p className="text-xs font-semibold text-ink">{title}</p>
           {children && (
-            <div className="mt-1 text-xs leading-relaxed text-grey-600">{children}</div>
+            <div className="mt-1 text-xs leading-relaxed text-ink-soft">{children}</div>
           )}
         </div>
         {onDismiss && (
@@ -58,7 +51,7 @@ export function Notice({
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss"
-            className="-mr-1 -mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-xs text-grey-500 transition-colors hover:bg-grey-200 hover:text-grey-900"
+            className="-mr-1 -mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-xs text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
           >
             Dismiss
           </button>
@@ -68,7 +61,7 @@ export function Notice({
         <button
           type="button"
           onClick={onRetry}
-          className="mt-2.5 rounded border border-grey-300 bg-grey-25 px-2.5 py-1 text-xs font-medium text-grey-800 transition-colors hover:border-grey-400 hover:bg-grey-100"
+          className="mt-2.5 rounded-lg border border-line bg-surface-raised px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-surface-hover"
         >
           {retryLabel}
         </button>

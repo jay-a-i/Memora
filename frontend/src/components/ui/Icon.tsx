@@ -150,6 +150,52 @@ export function IconRefresh({ className, strokeWidth = 1.6 }: IconProps) {
   );
 }
 
+/** Panel outline: the desktop sidebar toggle. */
+export function IconSidebar({ className, strokeWidth = 1.6 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" stroke="currentColor" strokeWidth={strokeWidth} />
+      <path d="M9.5 4.5v15" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Filled square: the Stop control. */
+export function IconStop({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-3.5 w-3.5')}>
+      <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function IconSun({ className, strokeWidth = 1.6 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth={strokeWidth} />
+      <path
+        d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function IconMoon({ className, strokeWidth = 1.6 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <path
+        d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.5 8.5 0 1 0 10.2 10.2Z"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function IconKey({ className, strokeWidth = 1.6 }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>

@@ -24,12 +24,15 @@ export interface ChatMessageInputDto {
  * backend/schemas/chat_schemas.py: ChatMessageSchema
  *
  * Stored/historical messages additionally carry the turn they belong to, so
- * the client can pair a user turn with its assistant answer.
+ * the client can pair a user turn with its assistant answer. Assistant
+ * messages may also carry the sources that were persisted with the answer;
+ * older rows have none.
  */
 export interface ChatMessageDto {
   role: MessageRole;
   content: string;
   turn_id: string;
+  sources?: RetrievalSource[] | null;
 }
 
 /** backend/schemas/chat_schemas.py: ChatRequestSchema */

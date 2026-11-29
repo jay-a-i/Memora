@@ -30,19 +30,19 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (!error) return this.props.children;
 
     return (
-      <div className="flex h-full items-center justify-center bg-grey-100 px-6">
-        <div className="w-full max-w-sm rounded-lg border border-grey-300 bg-grey-25 px-5 py-5">
-          <h1 className="text-sm font-semibold text-grey-900">Something went wrong</h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-grey-600">
+      <div className="flex h-full items-center justify-center bg-app px-6">
+        <div className="w-full max-w-sm rounded-2xl border border-line bg-surface px-5 py-5">
+          <h1 className="text-sm font-semibold text-ink">Something went wrong</h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">
             The interface hit an unexpected error. Reloading usually clears it.
           </p>
-          <pre className="mt-3 overflow-x-auto rounded border border-grey-200 bg-grey-100 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-grey-600">
+          <pre className="mt-3 overflow-x-auto rounded-lg border border-line bg-surface-raised px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink-soft">
             {error.message}
           </pre>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="mt-4 w-full rounded-md border border-grey-900 bg-grey-900 px-3 py-2 text-xs font-medium text-grey-25 transition-colors hover:bg-grey-800"
+            className="mt-4 w-full rounded-lg border border-ink bg-ink px-3 py-2 text-xs font-medium text-app transition-opacity hover:opacity-90"
           >
             Reload
           </button>
