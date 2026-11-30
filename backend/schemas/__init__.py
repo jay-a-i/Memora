@@ -1,11 +1,17 @@
 from .chat_schemas import (
     MessageRole,
+    ChatSourceSchema,
     ChatMessageSchema,
     ChatRequestSchema,
     ChatSessionCreateSchema,
     ChatSessionResponseSchema,
     ChatHistoryResponseSchema,
 )
+
+from .common_schemas import (
+    HealthCheckResponse, ErrorResponse
+)
+
 from .document_schemas import (
     DocumentStatus,
     DocumentUploadResponse,
@@ -13,22 +19,29 @@ from .document_schemas import (
     DocumentResponse,
     DocumentListResponse,
 )
-from .common_schemas import (
-    HealthCheckResponse, ErrorResponse
-)
+
+from .user_schemas import (
+    LoginRequest,
+    SignUpRequest,
+    )
+
+
 
 __all__ = [
     "MessageRole",
+    "ChatSourceSchema",
     "ChatMessageSchema",
     "ChatRequestSchema",
     "ChatSessionCreateSchema",
     "ChatSessionResponseSchema",
     "ChatHistoryResponseSchema",
+    "HealthCheckResponse",
+    "ErrorResponse",
     "DocumentStatus",
     "DocumentUploadResponse",
     "DocumentChunkResponse",
     "DocumentResponse",
     "DocumentListResponse",
-    "HealthCheckResponse",
-    "ErrorResponse",
+    "LoginRequest",
+    "SignUpRequest"
 ]
