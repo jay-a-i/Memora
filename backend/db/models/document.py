@@ -11,37 +11,48 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    CheckConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
-from sqlalchemy.orm import relationship
 from pgvector.sqlalchemy import Vector
 
 from db import Base
-
 from core import settings
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 
 class Document(Base):
     __tablename__ = "documents"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        UUID(as_uuid=True), 
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False
+    )
     filename = Column(String(255), nullable=False)
     file_type = Column(String(50), nullable=False)
     status = Column(
         String(50), nullable=False, default="PROCESSING"
     )  # 'PROCESSING', 'COMPLETED', 'FAILED'
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
-    chunks = relationship(
-        "DocumentChunk",
-        back_populates="document",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
+    __table_args__ = (
+        Index(
+            "idx_documents_user_created", 
+            "user_id", 
+            text("created_at DESC")
+        ),
+        CheckConstraint(
+            "status IN ('PROCESSING', 'COMPLETED', 'FAILED')", 
+            name="chk_documents_status"
+        ),
     )
-
-    __table_args__ = (Index("idx_documents_created", text("created_at DESC")),)
 
 
 class DocumentChunk(Base):
@@ -62,10 +73,25 @@ class DocumentChunk(Base):
     )
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
-    document = relationship("Document", back_populates="chunks")
-
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_chunk_position"),
-        Index("idx_chunks_document", "document_id"),
-        Index("idx_chunks_fts", "fts_content", postgresql_using="gin"),
+        UniqueConstraint(
+            "document_id", 
+            "chunk_index", 
+            name="uq_chunk_position"
+        ),
+        Index(
+            "idx_chunks_document", 
+            "document_id"
+        ),
+        Index(
+            "idx_chunks_fts", 
+            "fts_content", 
+            postgresql_using="gin"
+        ),
+        Index(
+            "idx_chunks_embedding", 
+            "embeddings", 
+            postgresql_using="hnsw",  
+            postgresql_ops={"embedding": "vector_cosine_ops"}
+        )
     )
