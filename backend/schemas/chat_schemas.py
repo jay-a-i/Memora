@@ -18,10 +18,26 @@ class ChatMessageInputSchema(BaseModel):
     content: str = Field(max_length=20_000)
 
 
+class ChatSourceSchema(BaseModel):
+    """One retrieval source attached to an assistant answer.
+
+    Mirrors the `sources` payload the agent emits for hybrid_search results, so
+    the same shape can be streamed live and replayed from storage.
+    """
+
+    label: str
+    filename: str | None = None
+    document_id: str | None = None
+    chunk: int | None = None
+    score: float | None = None
+    snippet: str | None = None
+
+
 class ChatMessageSchema(BaseModel):
     role: MessageRole
     content: str
     turn_id: str
+    sources: list[ChatSourceSchema] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
