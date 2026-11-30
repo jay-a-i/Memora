@@ -13,6 +13,7 @@ I'm currently restructuring the project's architecture and folder layout is in t
     ├── api/
     │   ├── v1/
     │   │   └── endpoints/
+    │   │       ├── auth.py                  # Authentication 
     │   │       ├── chat.py                  # SSE streaming endpoint for agentic RAG
     │   │       ├── documents.py             # Document upload & ingestion triggers
     │   │       └── health.py                # Health Check 
@@ -26,17 +27,21 @@ I'm currently restructuring the project's architecture and folder layout is in t
     │   └── security.py                      # API key validation
     │
     ├── db/
-    │   ├── models/                          # ORM Models (Documents, Chunks, Messages)
+    │   ├── models/                          # ORM Models 
+    │   │   ├── base.py                      # One Base class for all ORM models
     │   │   ├── chat.py                      # ORM Models for ChatSessions and ChatMessages
-    │   │   └── document.py                  # ORM Models for Document and DocumentsChunk
+    │   │   ├── document.py                  # ORM Models for Document and DocumentsChunk
+    │   │   └── user.py                      # ORM Models for Users and UsersSesssions Table  
     │   ├── __init__.py                      
-    │   └── database.py                      # SQLAlchemy async engine/session
+    │   ├── database.py                      # SQLAlchemy async engine/session
+    │   └── schema.sql                       # SQL Database reference schema
     │
     ├── schemas/                             # Pydantic API schemas for request/response
     │   ├── __init__.py                      
     │   ├── chat_schemas.py                  # schemas for chat-messages/sessions/history 
     │   ├── common_schemas.py                # schemas for health check/error responses
-    │   └── document_schemas.py              # schemas for chat-messages/sessions/history
+    │   ├── document_schemas.py              # schemas for chat-messages/sessions/history
+    │   └── user_scheams.py                  # schemas for user authentication
     │
     ├── services/
     │   ├── __init__.py      
