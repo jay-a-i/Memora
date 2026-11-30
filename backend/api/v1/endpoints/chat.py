@@ -16,12 +16,12 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
+from langgraph.errors import GraphRecursionError
 from langchain_core.messages import (
     HumanMessage, 
     AIMessage,
     RemoveMessage,
 )
-from langgraph.errors import GraphRecursionError
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,6 @@ from sqlalchemy.orm import aliased
 from agent import AgentContext
 from core import settings, log_and_client_message, verify_api_hitter 
 from db import get_db, ChatSession, ChatMessage 
-
 from schemas import (
     ChatHistoryResponseSchema,
     ChatMessageSchema,
@@ -238,6 +237,7 @@ async def _store_assistant_turn(
     session_id: uuid.UUID,
     turn_id: str,
     content: str,
+    sources: list[dict] | None = None,
 ) -> None:
     stmt = (
         insert(ChatMessage)
@@ -246,10 +246,45 @@ async def _store_assistant_turn(
             role=MessageRole.ASSISTANT.value,
             content=content,
             turn_id=turn_id,
+            sources=sources or None,
         )
         .on_conflict_do_nothing(constraint="uq_chat_messages_session_turn_role")
     )
     await db.execute(stmt)
+
+
+def _source_key(source: dict) -> tuple:
+    """
+    Stable identity for a retrieved source.
+
+    The agent can search more than once per turn, so the same chunk may be
+    reported by several `sources` events. Document plus chunk identifies it;
+    the label is a fallback for the rare payload that omits document_id.
+    """
+    document_id = source.get("document_id")
+    return (
+        document_id if document_id else source.get("label"),
+        source.get("chunk"),
+    )
+
+
+def _merge_sources(collected: list[dict], incoming: object) -> list[dict]:
+    """Append new sources, preserving first-seen order and dropping repeats."""
+    if not isinstance(incoming, list):
+        return collected
+
+    seen = {_source_key(source) for source in collected}
+
+    for source in incoming:
+        if not isinstance(source, dict):
+            continue
+        key = _source_key(source)
+        if key in seen:
+            continue
+        seen.add(key)
+        collected.append(source)
+
+    return collected
 
 
 _session_locks: dict[str, asyncio.Lock] = {}
@@ -556,9 +591,19 @@ async def chat_stream(
 
         async def sse_generator() -> AsyncGenerator[str, None]:
             current_parts: list[str] = []
+            collected_sources: list[dict] = []
 
             try:
                 if replay_answer is not None:
+                    # Replayed answers carry the sources saved with them, so a
+                    # retry of a completed turn shows the same citations as the
+                    # original response.
+                    if existing_assistant is not None and existing_assistant.sources:
+                        yield _sse({
+                            "type": "sources",
+                            "sources": existing_assistant.sources,
+                        })
+
                     if replay_answer:
                         yield _sse({
                             "type": "chunk",
@@ -594,11 +639,18 @@ async def chat_stream(
                             if event_type == "tool_end":
                                 current_parts = []
 
-                            if event_type in {
-                                "tool_start", 
-                                "tool_end", 
-                                "sources"
-                            }:
+                            if event_type == "sources":
+                                # Accumulate across searches in one turn; emit
+                                # the merged list so live and stored sources
+                                # match exactly.
+                                merged = _merge_sources(
+                                    collected_sources,
+                                    item.get("sources"),
+                                )
+                                yield _sse({**item, "sources": merged})
+                                continue
+
+                            if event_type in {"tool_start", "tool_end"}:
                                 yield _sse(item)
 
                             continue
@@ -641,6 +693,7 @@ async def chat_stream(
                         session_uuid,
                         payload.turn_id,
                         answer,
+                        sources=collected_sources,
                     )
 
                     session.updated_at = datetime.now(timezone.utc)
@@ -783,6 +836,7 @@ async def get_session_history(
                 role=m.role,
                 content=m.content,
                 turn_id=m.turn_id,
+                sources=m.sources,
             )
             for m in messages
         ],
