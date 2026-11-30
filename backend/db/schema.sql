@@ -1,0 +1,145 @@
+-- ============================================================
+-- Extensions
+-- ============================================================
+CREATE EXTENSION IF NOT EXISTS vector;
+
+
+-- ============================================================
+-- users
+-- ============================================================
+CREATE TABLE IF NOT EXISTS users (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email               VARCHAR(255) NOT NULL UNIQUE,
+    hashed_password     TEXT NOT NULL,
+    email_verified_at   TIMESTAMPTZ,
+    role                TEXT NOT NULL DEFAULT 'user',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT chk_users_role
+        CHECK (role IN ('user', 'admin'))
+);
+
+
+-- ============================================================
+-- user_sessions
+-- ============================================================
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash          TEXT NOT NULL UNIQUE,
+    expires_at          TIMESTAMPTZ NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at          TIMESTAMPTZ
+);
+
+
+-- ============================================================
+-- chat_sessions
+-- ============================================================
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title       VARCHAR(255) NOT NULL DEFAULT 'New Chat',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+
+-- ============================================================
+-- chat_messages
+-- ============================================================
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id  UUID NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    role        VARCHAR(50) NOT NULL,
+    content     TEXT NOT NULL,
+    turn_id     VARCHAR(64) NOT NULL,
+    sources     JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    seq         BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
+
+    CONSTRAINT uq_chat_messages_session_turn_role
+        UNIQUE (session_id, turn_id, role),
+
+    CONSTRAINT chk_chat_messages_role
+        CHECK (role IN ('system', 'user', 'assistant', 'tool'))
+);
+
+
+-- ============================================================
+-- documents
+-- ============================================================
+CREATE TABLE IF NOT EXISTS documents (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename      VARCHAR(255) NOT NULL,
+    file_type     VARCHAR(50) NOT NULL,
+    status        VARCHAR(50) NOT NULL DEFAULT 'PROCESSING',
+    error_message TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT chk_documents_status
+        CHECK (status IN ('PROCESSING', 'COMPLETED', 'FAILED'))
+);
+
+
+-- ============================================================
+-- document_chunks
+-- ============================================================
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id  UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    content      TEXT NOT NULL,
+    chunk_index  INT NOT NULL,
+    metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    embedding    vector(1536),
+    fts_content  TSVECTOR GENERATED ALWAYS AS (
+        to_tsvector('english', content)
+    ) STORED,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT uq_chunk_position
+        UNIQUE (document_id, chunk_index)
+);
+
+
+-- ============================================================
+-- Indexes
+-- ============================================================
+
+-- User sessions
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id
+    ON user_sessions(user_id);
+
+
+-- Chat sessions
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_updated
+    ON chat_sessions(user_id, updated_at DESC);
+
+
+-- Chat messages
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session
+    ON chat_messages(session_id, seq);
+
+
+-- Documents
+CREATE INDEX IF NOT EXISTS idx_documents_user_created
+    ON documents(user_id, created_at DESC);
+
+    
+-- Document chunks
+CREATE INDEX IF NOT EXISTS idx_chunks_document
+    ON document_chunks(document_id);
+
+
+-- Vector similarity search
+CREATE INDEX IF NOT EXISTS idx_chunks_embedding
+    ON document_chunks
+    USING hnsw (embedding vector_cosine_ops);
+
+
+-- Full-text search
+CREATE INDEX IF NOT EXISTS idx_chunks_fts
+    ON document_chunks
+    USING gin (fts_content);
