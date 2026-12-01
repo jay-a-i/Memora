@@ -2,11 +2,14 @@ from fastapi import (
     APIRouter,
     Depends,
     status,
+    HTTPException,
 )
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
-from db import get_db
+from api import _password_hasher, _verify_password
+from db import get_db, User, UserSession
 from schemas import (
     LoginRequest, 
     SignUpRequest
@@ -18,24 +21,44 @@ router = APIRouter()
 
 @router.post(
     "/signup",
-    status_code=status.HTTP_200_OK,
+    status_code=status.HTTP_201_CREATED,
     summary="New user sign up"
 )
 async def signup(
     payload: SignUpRequest,
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
-    pass
 
+    _hassed_password = _password_hasher(password=payload.password.get_secret_value())
+    user = User(
+            email=payload.email.lower().strip(),
+            hashed_password=_hassed_password,
+        )
+    db.add(user)
+
+    try:
+        await db.commit()
+        await db.refresh(user)
+
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already registered"
+        )
+
+    return {
+        "id": str(user.id)
+    }
 
 @router.post(
     "/login",
     status_code=status.HTTP_200_OK,
-    summary="Login for signed uo user",
+    summary="Login for registered user",
 )
 async def login(
     payload: LoginRequest,
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     pass
 
@@ -45,7 +68,7 @@ async def login(
 )
 async def logout(
     payload,
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     pass
 
@@ -54,7 +77,7 @@ async def logout(
     "/me"
 )
 async def me(
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     pass
 
@@ -62,8 +85,8 @@ async def me(
 @router.post(
     "/verify-email"
 )
-async def verify_eamil(
-    session: AsyncSession = Depends(get_db)
+async def verify_email(
+    db: AsyncSession = Depends(get_db)
 ):
     pass
 
@@ -72,7 +95,7 @@ async def verify_eamil(
     "/forgot-password"
 )
 async def forgot_password(
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     pass
 
@@ -81,6 +104,6 @@ async def forgot_password(
     "/reset-password"
 )
 async def reset_password(
-    session: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     pass
