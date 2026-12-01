@@ -13,7 +13,7 @@ from sqlalchemy import (
 
 from sqlalchemy.dialects.postgresql import UUID
 
-from db import Base
+from db.models.base import Base
 
 
 def _utcnow() -> datetime:
@@ -35,7 +35,7 @@ class User(Base):
         CheckConstraint(
             "role IN ('user', 'admin')", 
             name="chk_users_role"
-            )
+            ),
         )
 
 
@@ -50,12 +50,11 @@ class UserSession(Base):
     )
     token_hash = Column(Text, nullable=False, unique=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=True, default=_utcnow)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index(
             "idx_user_sessions_user_id", 
-            "user_id"
-            )
+            "user_id"),
         )

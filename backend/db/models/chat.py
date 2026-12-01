@@ -17,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
-from db import Base
+from db.models.base import Base
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -38,7 +38,8 @@ class ChatSession(Base):
 
     __table_args__ = (
         Index(
-            "idx_chat_sessions_updated", 
+            "idx_chat_sessions_user_updated",
+            "user_id",
             text("updated_at DESC")
             ),
         )

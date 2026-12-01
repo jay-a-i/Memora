@@ -17,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from pgvector.sqlalchemy import Vector
 
-from db import Base
+from db.models.base import Base
 from core import settings
 
 def _utcnow() -> datetime:
@@ -90,8 +90,8 @@ class DocumentChunk(Base):
         ),
         Index(
             "idx_chunks_embedding", 
-            "embeddings", 
+            "embedding", 
             postgresql_using="hnsw",  
             postgresql_ops={"embedding": "vector_cosine_ops"}
-        )
+        ),
     )

@@ -1,10 +1,11 @@
-from .models.base import Base    
+from .models.user import User, UserSession 
 from .models.chat import ChatSession, ChatMessage
 from .models.document import Document, DocumentChunk
 from .database import get_db, check_db_health, AsyncSessionLocal, engine
 
-__all__ = [
-    "Base", 
+__all__ = [ 
+    "User",
+    "UserSession",
     "ChatSession", 
     "ChatMessage", 
     "Document", 
