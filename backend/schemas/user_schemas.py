@@ -9,19 +9,18 @@ from pydantic import (
 )
 
 _EMAIL = TypeAdapter(EmailStr)
-_USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,32}$")
 
 class LoginRequest(BaseModel):
     email: str = Field(
         ...,
         max_length=255,
         description="a valid email address",
-        examples=["jay@example.com"],
+        examples=["memora@example.com"],
     )
     password: SecretStr = Field(
         ...,
         min_length=8,
-        max_length=16,
+        max_length=128,
     )
 
     @field_validator("email")
@@ -39,8 +38,8 @@ class LoginRequest(BaseModel):
         if not isinstance(v, str):
             return v
 
-        if not 8 <= len(v) <= 16:
-            raise ValueError("password must be 8-16 characters")
+        if not 8 <= len(v) <= 128:
+            raise ValueError("password must be 8-128 characters")
 
         return v
 
@@ -51,13 +50,13 @@ class SignUpRequest(BaseModel):
         ...,
         max_length=255,
         description="a valid email address",
-        examples=["jay@example.com"],
+        examples=["memora@example.com"],
 
     )
-    password: str = Field(
+    password: SecretStr = Field(
         ...,
         min_length=8,
-        max_length=16,
+        max_length=128,
     )
 
     @field_validator("email")
@@ -69,6 +68,6 @@ class SignUpRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password(cls, v: str) -> str:
-        if not 8 <= len(v) <= 16:
-            raise ValueError("password must be 8-16 characters")
+        if not 8 <= len(v) <= 128:
+            raise ValueError("password must be 8-128 characters")
         return v
