@@ -4,11 +4,12 @@ from fastapi import (
     status,
     HTTPException,
 )
+from fastapi.concurrency import run_in_threadpool
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
-from api import _password_hasher, _verify_password
+from api.v1.utils.for_auth_api import hash_password
 from db import get_db, User, UserSession
 from schemas import (
     LoginRequest, 
@@ -29,10 +30,13 @@ async def signup(
     db: AsyncSession = Depends(get_db)
 ):
 
-    _hassed_password = _password_hasher(password=payload.password.get_secret_value())
+    hashed_password = run_in_threadpool(
+        hash_password,
+        payload.password.get_secret_value()
+    )
     user = User(
             email=payload.email.lower().strip(),
-            hashed_password=_hassed_password,
+            hashed_password=hashed_password,
         )
     db.add(user)
 
