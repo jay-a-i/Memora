@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent import AgentContext
-from core import log_and_client_message, verify_api_hitter 
+from core import log_and_client_message
 from db import get_db, ChatSession 
 from schemas import (
     ChatHistoryResponseSchema,
@@ -36,11 +36,11 @@ from schemas import (
     ChatSessionResponseSchema,
     MessageRole,
 )
-from api import (
+from api.v1.utils.for_chat_api import (
     _sse, thread_id_for, _content_as_text, 
     _checkpoint_answer_for_turn, _load_history_page,
     _find_turn_message, _find_oldest_unfinished_user_turn,
-    _claim_user_turn, _store_assistant_turn, _source_key,
+    _claim_user_turn, _store_assistant_turn,
     _merge_sources, get_session_lock,
 )
 
@@ -58,7 +58,6 @@ async def chat_stream(
     payload: ChatRequestSchema,
     request: Request,
     db_session: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ) -> StreamingResponse:
     """
     Streams the agent's response chunk-by-chunk using Server-Sent Events (SSE).
@@ -513,7 +512,6 @@ async def chat_stream(
 async def create_session(
     payload: ChatSessionCreateSchema,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ) -> ChatSession:
     """Starts a new conversation and returns its generated id."""
     session = ChatSession(title=payload.title or "New Chat")
@@ -532,7 +530,6 @@ async def list_sessions(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """Returns sessions, most recently active first."""
     # `limit` needs a lower bound as well: LIMIT -1 is a SQL error, so a
@@ -557,7 +554,6 @@ async def get_session_history(
     limit: int = Query(default=50, ge=1, le=100),
     before_seq: int | None = Query(default=None, ge=1),
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     result = await db.execute(
         select(ChatSession).where(ChatSession.id == session_id)
@@ -600,7 +596,6 @@ async def delete_session(
     session_id: uuid.UUID,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """Deletes a session; its messages cascade."""
 

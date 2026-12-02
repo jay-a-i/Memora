@@ -28,7 +28,6 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: str 
     COHERE_API_KEY: str     
     TAVILY_API_KEY: str = ""
-    APP_API_KEY: str        
 
     #Models
     LLM: str
@@ -65,7 +64,6 @@ class Settings(BaseSettings):
     @field_validator(
         "OPENROUTER_API_KEY",
         "COHERE_API_KEY",
-        "APP_API_KEY",
         mode="before",
     )
     @classmethod

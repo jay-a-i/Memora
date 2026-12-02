@@ -15,7 +15,7 @@ from fastapi import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core import settings, verify_api_hitter
+from core import settings
 from db import get_db, Document, DocumentChunk
 from schemas import (
     DocumentListResponse,
@@ -24,7 +24,7 @@ from schemas import (
     DocumentUploadResponse,
 )
 from services import ProcessFile
-from api import (
+from api.v1.utils.for_docs_api import (
     _safe_filename, _discard_partial_upload,
     clamp_page, _persist_upload
 )
@@ -43,7 +43,6 @@ async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """
     Accepts a document upload, logs an initial record in PostgreSQL with status 'PROCESSING',
@@ -146,7 +145,6 @@ async def list_documents(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """
     Retrieves uploaded documents and their current processing status.
@@ -177,7 +175,6 @@ async def list_documents(
 async def get_document_status(
     document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """
     Fetches status and metadata for a single document by its UUID.
@@ -203,7 +200,6 @@ async def list_document_chunks(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """
     Returns the ingested chunks for a document so ingestion output can be
@@ -248,7 +244,6 @@ async def list_document_chunks(
 async def delete_document(
     document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _auth: str = Depends(verify_api_hitter),
 ):
     """
     Deletes a document from PostgreSQL.
