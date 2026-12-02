@@ -1,4 +1,5 @@
-import re
+from datetime import datetime
+from uuid import UUID
 from pydantic import (
     BaseModel,
     EmailStr,
@@ -6,6 +7,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_validator,
+    ConfigDict
 )
 
 _EMAIL = TypeAdapter(EmailStr)
@@ -51,3 +53,12 @@ class SignUpRequest(BaseModel):
     def validate_email(cls, v: str) -> str:
         v = v.strip()
         return str(_EMAIL.validate_python(v)).lower()
+
+
+class UserResponse(BaseModel):
+    id: UUID
+    email: EmailStr
+    role: str
+    email_verified_at: datetime | None
+
+    model_config = ConfigDict(from_attributes=True)

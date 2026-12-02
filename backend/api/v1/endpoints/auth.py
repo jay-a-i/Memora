@@ -13,7 +13,8 @@ from api.v1.utils.for_auth_api import hash_password
 from db import get_db, User, UserSession
 from schemas import (
     LoginRequest, 
-    SignUpRequest
+    SignUpRequest,
+    UserResponse
 )
 
 
@@ -23,6 +24,7 @@ router = APIRouter()
 @router.post(
     "/signup",
     status_code=status.HTTP_201_CREATED,
+    response_model=UserResponse,
     summary="New user sign up"
 )
 async def signup(
@@ -51,9 +53,12 @@ async def signup(
             detail="Email is already registered"
         )
 
-    return {
-        "id": str(user.id)
-    }
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        email_verified_at=user.email_verified_at
+    )
 
 @router.post(
     "/login",

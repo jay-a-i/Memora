@@ -23,8 +23,8 @@ from .document_schemas import (
 from .user_schemas import (
     LoginRequest,
     SignUpRequest,
+    UserResponse,
     )
-
 
 
 __all__ = [
@@ -43,5 +43,6 @@ __all__ = [
     "DocumentResponse",
     "DocumentListResponse",
     "LoginRequest",
-    "SignUpRequest"
+    "SignUpRequest",
+    "UserResponse",
 ]
