@@ -1,3 +1,4 @@
+from typing import Literal
 from datetime import datetime
 from uuid import UUID
 from pydantic import (
@@ -58,7 +59,7 @@ class SignUpRequest(BaseModel):
 class UserResponse(BaseModel):
     id: UUID
     email: EmailStr
-    role: str
+    role: Literal["user", "admin"]
     email_verified_at: datetime | None
 
     model_config = ConfigDict(from_attributes=True)

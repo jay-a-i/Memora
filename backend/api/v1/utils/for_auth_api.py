@@ -3,8 +3,6 @@ import secrets
 import hashlib
 from typing import Final
 
-from fastapi import HTTPException, status
-
 from argon2 import PasswordHasher
 from argon2.exceptions import (
     VerifyMismatchError, 
@@ -55,3 +53,5 @@ def create_session_token():
 
     return token, token_hash
 
+def hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()

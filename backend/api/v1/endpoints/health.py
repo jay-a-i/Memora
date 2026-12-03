@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Response, status
 
-from core import settings, verify_api_hitter
+from core import settings
 from db import check_db_health
 from schemas import HealthCheckResponse
 
@@ -18,7 +18,6 @@ router = APIRouter()
 )
 async def check_health(
     response: Response,
-    _auth: str = Depends(verify_api_hitter),
 ) -> HealthCheckResponse:
     """
     Reports service and database health.
