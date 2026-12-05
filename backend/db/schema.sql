@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     revoked_at          TIMESTAMPTZ
 );
 
+-- ============================================================
+-- auth_tokens
+-- ============================================================
+
+CREATE TABLE If NOT EXISTS auth_tokens (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    purpose             VARCHAR(50) NOT NULL
+    token_hash          TEXT NOT NULL UNIQUE
+    expires_at          TIMESTAMPTZ NOT NULL,
+    used_at             TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 
 -- ============================================================
 -- chat_sessions
@@ -111,6 +125,15 @@ CREATE TABLE IF NOT EXISTS document_chunks (
 -- User sessions
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id
     ON user_sessions(user_id);
+
+
+-- Auth Tokens
+CREATE UNIQUE INDEX uq_auth_tokens_live
+    ON auth_tokens (user_id, purpose)
+    WHERE used_at IS NULL;
+
+CREATE INDEX idx_auth_tokens_expires
+    ON auth_tokens (expires_at);
 
 
 -- Chat sessions
