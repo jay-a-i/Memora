@@ -45,6 +45,7 @@ HYBRID_SEARCH_SQL = text(
         FROM document_chunks c
         JOIN documents d ON d.id = c.document_id
         WHERE c.embedding IS NOT NULL
+            AND d.user_id = CAST(:user_id AS UUID)
         ORDER BY c.embedding <=> :vector
         LIMIT :candidates
     ),
@@ -59,6 +60,7 @@ HYBRID_SEARCH_SQL = text(
         FROM document_chunks c
         JOIN documents d ON d.id = c.document_id
         WHERE c.fts_content @@ websearch_to_tsquery('english', :query)
+            AND d.user_id = CAST(:user_id AS UUID)  
         ORDER BY ts_rank_cd(c.fts_content, websearch_to_tsquery('english', :query)) DESC
         LIMIT :candidates
     )
@@ -77,10 +79,18 @@ HYBRID_SEARCH_SQL = text(
 )
 
 
-async def execute_hybrid_search(query: str, db_session=None, **kwargs) -> list:
-    if not db_session:
+async def execute_hybrid_search(
+    query: str, 
+    db_session=None, 
+    user_id=None, 
+    **kwargs,
+) -> list:
+    if db_session is None:
         return [{"error": "Database session missing. Cannot perform search."}]
-
+    
+    if user_id is None:                                                
+        return [{"error": "User context missing. Cannot perform search."}]
+    
     if not query or not query.strip():
         return [{"error": "Search query was empty."}]
 
@@ -92,6 +102,7 @@ async def execute_hybrid_search(query: str, db_session=None, **kwargs) -> list:
             {
                 "vector": str(query_vector),
                 "query": query,
+                "user_id":    str(user_id),
                 "candidates": CANDIDATES,
                 "top_k": TOP_K,
             },

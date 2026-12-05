@@ -56,7 +56,8 @@ FILTER_SQL = text(
            count(c.id) AS chunk_count
     FROM documents d
     LEFT JOIN document_chunks c ON c.document_id = d.id
-    WHERE (:filename IS NULL OR d.filename ILIKE '%' || :filename || '%')
+    WHERE d.user_id = CAST(:user_id AS UUID)
+      AND (:filename IS NULL OR d.filename ILIKE '%' || :filename || '%')
       AND (:file_type IS NULL OR d.file_type = :file_type)
       AND (:status IS NULL OR d.status = :status)
     GROUP BY d.id
@@ -64,6 +65,7 @@ FILTER_SQL = text(
     LIMIT :limit;
     """
 ).bindparams(
+    bindparam("user_id", type_=String()),
     bindparam("filename", type_=String()),
     bindparam("file_type", type_=String()),
     bindparam("status", type_=String()),
@@ -76,6 +78,7 @@ async def execute_metadata_filter(
     file_type: str | None = None,
     status: str | None = None,
     db_session=None,
+    user_id=None,
     limit: int | None = 100,
     **kwargs
 ) -> list:
@@ -94,6 +97,7 @@ async def execute_metadata_filter(
         result = await db_session.execute(
             FILTER_SQL,
             {
+                "user_id": str(user_id),
                 "filename": filename_contains,
                 "file_type": file_type.lstrip(".").lower() if file_type else None,
                 "status": status,

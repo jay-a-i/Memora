@@ -46,6 +46,7 @@ INSPECT_SQL = text(
     FROM document_chunks c
     JOIN documents d ON d.id = c.document_id
     WHERE c.document_id = CAST(:doc_id AS UUID)
+      AND d.user_id     = CAST(:user_id AS UUID)
       AND c.chunk_index >= :start_idx
       AND c.chunk_index <= :end_idx
     ORDER BY c.chunk_index ASC;
@@ -58,13 +59,16 @@ async def execute_doc_inspector(
     chunk_index: int,
     window_size: int = 1,
     db_session=None,
+    user_id=None,
     **kwargs
 ) -> list:
-    if not db_session:
+    
+    if db_session is None:
         return [{"error": "Database session missing. Cannot inspect document."}]
+    if user_id is None:
+        return [{"error": "User context missing. Cannot inspect document."}]
 
-    # Validated before the query so a malformed UUID produces a usable message
-    # for the model instead of a Postgres cast error.
+
     try:
         doc_uuid = uuid.UUID(str(document_id))
     except (ValueError, AttributeError, TypeError):
@@ -76,6 +80,7 @@ async def execute_doc_inspector(
             INSPECT_SQL,
             {
                 "doc_id": str(doc_uuid),
+                "user_id": str(user_id),
                 "start_idx": max(0, int(chunk_index) - window_size),
                 "end_idx": int(chunk_index) + window_size,
             },

@@ -1,3 +1,4 @@
+from uuid import UUID
 from dataclasses import dataclass
 from typing import Annotated, Sequence, TypedDict
 
@@ -11,11 +12,13 @@ class AgentContext:
     Per-run resources that must never be written to the checkpoint.
 
     The checkpointer serializes the graph state to JSONB and BYTEA, and it also
-    copies `config["configurable"]` into the stored checkpoint config. An
-    AsyncSession is neither serializable nor meaningful across processes, so it
-    used to travel in `configurable` -- which worked only because no checkpointer
-    existed to persist it. Adding one would have turned every save into a
-    failure.
+    copies `config["configurable"]` into the stored checkpoint config. Neither
+    an `AsyncSession` nor a `User` is meaningful across processes: the session
+    is not serializable, and the user is request-scoped identity data that
+    should not be persisted into a checkpoint (and is not guaranteed to
+    round-trip through JSONB/BYTEA anyway). Both used to travel in
+    `configurable` -- which worked only because no checkpointer existed to
+    persist them. Adding one would have turned every save into a failure.
 
     LangGraph's `context_schema` is the supported channel for this: it is
     available to nodes through `Runtime.context` and is explicitly excluded
@@ -23,6 +26,7 @@ class AgentContext:
     """
 
     db_session: object = None
+    user_id: UUID = None
 
 
 class AgentState(TypedDict):

@@ -46,6 +46,17 @@ def _session_of(runtime: Runtime | None):
         return context.get("db_session")
     return getattr(context, "db_session", None)
 
+def _user_id_of(runtime: Runtime | None):
+    """Pulls out the request's user_id out of the (unserialized) run context"""
+    if runtime is None:
+        return None
+    context = getattr(runtime, "context", None)
+    if isinstance(context, AgentContext):
+        return context.user_id
+    if isinstance(context, dict):
+        return context.get("user_id")
+    return getattr(context, "user_id", None)
+
 
 async def llm_node(state: AgentState, runtime: Runtime):
     """
@@ -97,6 +108,7 @@ async def tool_executor(state: AgentState, runtime: Runtime):
     last_message = messages[-1]
     tool_responses = []
     db_session = _session_of(runtime)
+    user_id = _user_id_of(runtime)
 
     writer = runtime.stream_writer
 
@@ -112,13 +124,31 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                 "status": f"Running {tool_name}..."
             }
         )
+
+        if user_id is None:
+            logger.error("Tool %s called without a user context", tool_name)
+            formatted_result = json.dumps(
+                {"error": "User context is missing. Cannot run tools."}
+            )
+            tool_responses.append(ToolMessage(
+                content=formatted_result,
+                tool_call_id=tool_call_id,
+                name=tool_name,
+            ))
+            writer({"type": "tool_end", "name": tool_name})
+            continue
+
         try:
             tool_function = TOOLS_MAP.get(tool_name)
 
             if not tool_function:
                 raise ValueError(f"Tool {tool_name} not found in registry.")
             
-            raw_result = await tool_function(**tool_args, db_session=db_session)
+            raw_result = await tool_function(
+                **tool_args, 
+                db_session=db_session,
+                user_id=user_id
+            )
 
             if tool_name == "hybrid_search":
                 sources = []
