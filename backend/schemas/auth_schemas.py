@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, Self
 from datetime import datetime
 from uuid import UUID
 from pydantic import (
@@ -8,6 +8,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_validator,
+    model_validator,
     ConfigDict
 )
 
@@ -34,7 +35,6 @@ class LoginRequest(BaseModel):
 
 
 
-
 class SignUpRequest(BaseModel):
     email: str = Field(
         ...,
@@ -56,10 +56,44 @@ class SignUpRequest(BaseModel):
         return str(_EMAIL.validate_python(v)).lower()
 
 
-class UserResponse(BaseModel):
+
+class UserMetadata(BaseModel):
     id: UUID
     email: EmailStr
     role: Literal["user", "admin"]
     email_verified_at: datetime | None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] | None = "bearer"
+    expires_in: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserResponse(BaseModel):
+    access_token: TokenResponse
+    user_metadata: UserMetadata
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+    new_password: SecretStr = Field(..., min_length=12, max_length=128)
+    confirm_password: SecretStr = Field(..., min_length=12, max_length=128)
+
+    @model_validator(mode="after")
+    def verify_passwords_match(self) -> Self:
+        if self.new_password.get_secret_value() != self.confirm_password.get_secret_value():
+            raise ValueError("Passwords do not match")
+        return self
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str

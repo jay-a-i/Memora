@@ -1,3 +1,14 @@
+from .auth_schemas import (
+    LoginRequest,
+    SignUpRequest,
+    UserResponse,
+    TokenResponse,
+    UserMetadata,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
+    VerifyEmailRequest,
+)
+
 from .chat_schemas import (
     MessageRole,
     ChatSourceSchema,
@@ -18,16 +29,20 @@ from .document_schemas import (
     DocumentChunkResponse,
     DocumentResponse,
     DocumentListResponse,
+    DocumentChunkResponse,
+    DocumentChunksResponse,
 )
-
-from .user_schemas import (
-    LoginRequest,
-    SignUpRequest,
-    UserResponse,
-    )
 
 
 __all__ = [
+    "LoginRequest",
+    "SignUpRequest",
+    "UserResponse",
+    "TokenResponse",
+    "UserMetadata",
+    "ForgotPasswordRequest",
+    "ResetPasswordRequest",
+    "VerifyEmailRequest",
     "MessageRole",
     "ChatSourceSchema",
     "ChatMessageSchema",
@@ -39,10 +54,8 @@ __all__ = [
     "ErrorResponse",
     "DocumentStatus",
     "DocumentUploadResponse",
-    "DocumentChunkResponse",
     "DocumentResponse",
     "DocumentListResponse",
-    "LoginRequest",
-    "SignUpRequest",
-    "UserResponse",
+    "DocumentChunkResponse",
+    "DocumentChunksResponse",
 ]

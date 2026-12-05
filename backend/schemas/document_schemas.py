@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import List, Optional, Any, Dict
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, AliasChoices
 
 
 class DocumentStatus(str, Enum):
@@ -18,17 +18,9 @@ class DocumentUploadResponse(BaseModel):
     message: str = "File uploaded successfully. Processing started in background."
 
 
-class DocumentChunkResponse(BaseModel):
-    id: UUID
-    content: str
-    chunk_index: int
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
 class DocumentResponse(BaseModel):
     id: UUID
+    user_id: UUID
     filename: str
     file_type: str
     status: DocumentStatus
@@ -41,3 +33,20 @@ class DocumentResponse(BaseModel):
 class DocumentListResponse(BaseModel):
     documents: List[DocumentResponse]
     total: int
+
+
+class DocumentChunkResponse(BaseModel):
+    chunk_index: int
+    content: str
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("metadata", "metadata_"),
+    )
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentChunksResponse(BaseModel):
+    document_id: UUID
+    total: int
+    chunks: list[DocumentChunkResponse]
