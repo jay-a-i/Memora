@@ -1,8 +1,8 @@
 import json
-from typing import List, Annotated
+from typing import Annotated
 from pathlib import Path
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import HttpUrl, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict, NoDecode
 
 #backend/core/config.py -> parents[0]=core, parents[1]=backend
@@ -17,12 +17,20 @@ class Settings(BaseSettings):
     PROJECT_NAME: str        
     BACKEND_VERSION: str 
     CORS_ORIGINS: Annotated[list[str], NoDecode]
+    FRONTEND_URL: HttpUrl
 
     #Database
     DATABASE_URL: str
     DB_ECHO: bool            
     DB_POOL_SIZE: int = Field(gt=0)
     DB_MAX_OVERFLOW: int = Field(ge=-1)
+
+    #AuthEmail (SMTP = Simple Mail Transfer Protocol)
+    SMTP_HOST: str
+    SMTP_PORT: int = 587
+    SMTP_FROM: str
+    SMTP_USER: str
+    SMTP_PASSWORD: str
 
     #API KEYS
     OPENROUTER_API_KEY: str 
