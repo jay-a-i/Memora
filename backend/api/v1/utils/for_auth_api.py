@@ -34,18 +34,21 @@ def hash_password(password: str):
     return hashed_pasword
 
 
-def verify_password(hash: str, password: str):
+def verify_password(hashed_password: str, raw_password: str):
     try:
-        return _hasher.verify(hash=hash, password=password)
+        return _hasher.verify(
+            hash=hashed_password, 
+            password=raw_password)
     except VerifyMismatchError:
         return False
-    except (VerificationError, InvalidHashError, InvalidHash):
+    except (VerificationError, InvalidHashError, InvalidHash) as exc:
         logger.warning("argon2: unable to verify hash_password and plane_password")
         raise ValueError(
-            "Error verifing hash_password and plane_password"
-        )   
+            f"Error verifing hash_password and plane_password\nError: [{str(exc)}]"
+        )  from exc
 
-def create_session_token():
+
+def create_user_session_token_and_token_hash() -> tuple[str, str]:
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(
         token.encode("utf-8")
@@ -53,5 +56,13 @@ def create_session_token():
 
     return token, token_hash
 
+
 def hash_session_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_auth_token() -> tuple[str, str]:
+    """Returns (raw_token, token_hash). Raw goes in the email; hash goes in DB."""
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return raw, digest
