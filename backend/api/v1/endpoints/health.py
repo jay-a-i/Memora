@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Response, status
 
 from core import settings
 from db import check_db_health

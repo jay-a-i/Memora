@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent import AgentContext
 from core import log_and_client_message
-from db import get_db, ChatSession 
+from db import get_db, ChatSession, User
 from schemas import (
     ChatHistoryResponseSchema,
     ChatMessageSchema,
@@ -36,12 +36,16 @@ from schemas import (
     ChatSessionResponseSchema,
     MessageRole,
 )
-from api.v1.utils.for_chat_api import (
+
+from api.v1.utils import (
     _sse, thread_id_for, _content_as_text, 
-    _checkpoint_answer_for_turn, _load_history_page,
+    _checkpoint_answer_for_turn,
+    _merge_sources, get_session_lock,
+)
+from api.v1.dependencies import (
+    get_current_user, _load_history_page,
     _find_turn_message, _find_oldest_unfinished_user_turn,
     _claim_user_turn, _store_assistant_turn,
-    _merge_sources, get_session_lock,
 )
 
 
@@ -57,6 +61,7 @@ router = APIRouter()
 async def chat_stream(
     payload: ChatRequestSchema,
     request: Request,
+    current_user: User = Depends(get_current_user),
     db_session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """
@@ -97,7 +102,11 @@ async def chat_stream(
 
 
         result = await db_session.execute(
-            select(ChatSession).where(ChatSession.id == session_uuid)
+            select(ChatSession)
+            .where(
+                ChatSession.id == session_uuid,
+                ChatSession.user_id == current_user.id
+            )
         )
 
         session = result.scalar_one_or_none()
@@ -115,7 +124,7 @@ async def chat_stream(
             
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="The Agent is unvailable. Please try shortly.",
+                detail="Please try again later",
             )
         
         config = {
@@ -137,7 +146,10 @@ async def chat_stream(
             None,
         )
 
-        run_context = AgentContext(db_session=db_session)
+        run_context = AgentContext(
+            db_session=db_session,
+            user_id=current_user.id
+            )
 
 
         existing_user = await _find_turn_message(
@@ -512,9 +524,13 @@ async def chat_stream(
 async def create_session(
     payload: ChatSessionCreateSchema,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> ChatSession:
     """Starts a new conversation and returns its generated id."""
-    session = ChatSession(title=payload.title or "New Chat")
+    session = ChatSession(
+        user_id=current_user.id,
+        title=payload.title or "New Chat",
+        )
     db.add(session)
     await db.commit()
     await db.refresh(session)
@@ -530,13 +546,13 @@ async def list_sessions(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Returns sessions, most recently active first."""
-    # `limit` needs a lower bound as well: LIMIT -1 is a SQL error, so a
-    # negative limit would surface as a 500 instead of a 4xx.
     page_limit, page_offset = max(1, min(limit, 100)), max(offset, 0)
     result = await db.execute(
         select(ChatSession)
+        .where(ChatSession.user_id == current_user.id)
         .order_by(ChatSession.updated_at.desc())
         .limit(page_limit)
         .offset(page_offset)
@@ -551,12 +567,17 @@ async def list_sessions(
 )
 async def get_session_history(
     session_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
     limit: int = Query(default=50, ge=1, le=100),
     before_seq: int | None = Query(default=None, ge=1),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(ChatSession).where(ChatSession.id == session_id)
+        select(ChatSession)
+        .where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
     )
 
     if result.scalar_one_or_none() is None:
@@ -595,6 +616,7 @@ async def get_session_history(
 async def delete_session(
     session_id: uuid.UUID,
     request: Request,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Deletes a session; its messages cascade."""
@@ -603,7 +625,11 @@ async def delete_session(
 
     async with lock:
         result = await db.execute(
-            select(ChatSession).where(ChatSession.id == session_id)
+            select(ChatSession)
+            .where(
+                ChatSession.id == session_id,
+                ChatSession.user_id == current_user.id
+            )
         )
 
         session = result.scalar_one_or_none()

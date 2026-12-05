@@ -16,18 +16,25 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import settings
-from db import get_db, Document, DocumentChunk
+from db import (
+    get_db, User, 
+    Document, 
+    DocumentChunk
+)
 from schemas import (
     DocumentListResponse,
     DocumentResponse,
     DocumentStatus,
     DocumentUploadResponse,
+    DocumentChunkResponse,
+    DocumentChunksResponse,
 )
 from services import ProcessFile
-from api.v1.utils.for_docs_api import (
+from api.v1.utils import (
     _safe_filename, _discard_partial_upload,
     clamp_page, _persist_upload
 )
+from api.v1.dependencies import get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +49,7 @@ router = APIRouter()
 async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -101,6 +109,7 @@ async def upload_document(
 
     new_doc = Document(
         id=doc_id,
+        user_id=current_user.id,
         filename=safe_name,
         file_type=file_ext.replace(".", ""),
         status=DocumentStatus.PROCESSING.value,
@@ -144,6 +153,7 @@ async def upload_document(
 async def list_documents(
     limit: int = 50,
     offset: int = 0,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -152,6 +162,9 @@ async def list_documents(
     page_limit, page_offset = clamp_page(limit, offset, 100)
     stmt = (
         select(Document)
+        .where(
+            Document.user_id == current_user.id,
+        )
         .order_by(Document.created_at.desc())
         .limit(page_limit)
         .offset(page_offset)
@@ -159,7 +172,11 @@ async def list_documents(
     result = await db.execute(stmt)
     documents = list(result.scalars().all())
 
-    total = await db.scalar(select(func.count()).select_from(Document))
+    total = await db.scalar(
+        select(func.count())
+        .select_from(Document)
+        .where(Document.user_id == current_user.id,)
+        )
 
     return DocumentListResponse(
         documents=[DocumentResponse.model_validate(d) for d in documents],
@@ -174,12 +191,19 @@ async def list_documents(
 )
 async def get_document_status(
     document_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Fetches status and metadata for a single document by its UUID.
     """
-    result = await db.execute(select(Document).where(Document.id == document_id))
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.id == document_id,
+            Document.user_id == current_user.id,
+        )
+    )
     document = result.scalar_one_or_none()
 
     if not document:
@@ -194,20 +218,27 @@ async def get_document_status(
 @router.get(
     "/{document_id}/chunks",
     summary="List a document's stored chunks",
+    response_model=DocumentChunksResponse,
 )
 async def list_document_chunks(
     document_id: uuid.UUID,
     limit: int = 50,
     offset: int = 0,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> DocumentChunksResponse:
     """
     Returns the ingested chunks for a document so ingestion output can be
     inspected without a separate database client.
     """
+
     page_limit, page_offset = clamp_page(limit, offset, 200)
     result = await db.execute(
-        select(Document).where(Document.id == document_id)
+        select(Document)
+        .where(
+            Document.id == document_id,
+            Document.user_id == current_user.id,
+        )
     )
     if not result.scalar_one_or_none():
         raise HTTPException(
@@ -223,17 +254,20 @@ async def list_document_chunks(
         .offset(page_offset)
     )
 
-    return {
-        "document_id": str(document_id),
-        "chunks": [
-            {
-                "chunk_index": c.chunk_index,
-                "content": c.content,
-                "metadata": c.metadata_,
-            }
+    total = await db.scalar(
+        select(func.count())
+        .select_from(DocumentChunk)
+        .where(DocumentChunk.document_id == document_id)
+    )
+
+    return DocumentChunksResponse(
+        document_id=document_id,
+        total=total or 0,
+        chunks=[
+            DocumentChunkResponse.model_validate(c)
             for c in chunks.scalars().all()
         ],
-    }
+    )
 
 
 @router.delete(
@@ -243,13 +277,20 @@ async def list_document_chunks(
 )
 async def delete_document(
     document_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Deletes a document from PostgreSQL.
     The ON DELETE CASCADE relationship automatically deletes associated chunks in pgvector.
     """
-    result = await db.execute(select(Document).where(Document.id == document_id))
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.id == document_id,
+            Document.user_id == current_user.id, 
+        )
+    )
     document = result.scalar_one_or_none()
 
     if not document:
