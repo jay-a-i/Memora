@@ -8,7 +8,7 @@ import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
  * `ghost` recede into the surface behind them.
  */
 
-type Variant = 'solid' | 'subtle' | 'ghost' | 'outline';
+type Variant = 'solid' | 'subtle' | 'ghost' | 'outline' | 'danger';
 type Size = 'sm' | 'md';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -29,6 +29,8 @@ const VARIANTS: Record<Variant, string> = {
     'bg-transparent text-ink-soft border border-line hover:bg-surface-hover hover:text-ink active:bg-surface-hover disabled:text-ink-muted disabled:hover:bg-transparent',
   ghost:
     'bg-transparent text-ink-soft border border-transparent hover:bg-surface-hover hover:text-ink active:bg-surface-hover disabled:text-ink-muted disabled:hover:bg-transparent',
+  danger:
+    'bg-danger text-app border border-danger hover:opacity-90 active:opacity-80 disabled:opacity-60',
 };
 
 const SIZES: Record<Size, string> = {

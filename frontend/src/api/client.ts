@@ -1,9 +1,12 @@
 /**
  * HTTP transport shared by every endpoint module.
  *
- * Owns base-URL joining, the APP_SECURITY_KEY header, JSON decoding, and the
+ * Owns base-URL joining, cookie credentials, JSON decoding, and the
  * translation of transport failures into a single ApiError shape so callers
  * never inspect raw Responses.
+ *
+ * Authentication uses the backend's HttpOnly session cookie. Every request
+ * therefore carries `credentials: 'include'`; no token is stored in JS.
  */
 
 import { config } from '../config';
@@ -20,7 +23,7 @@ export class ApiError extends Error {
     this.isNetworkError = isNetworkError;
   }
 
-  /** 401 means the key is missing or wrong; the UI can prompt for it. */
+  /** 401 means the session is missing, expired or revoked. */
   get isAuthError(): boolean {
     return this.status === 401;
   }
@@ -55,6 +58,29 @@ export class ApiError extends Error {
   }
 }
 
+type UnauthorizedHandler = () => void;
+
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/**
+ * Registers the single consumer (the auth provider) for expired sessions.
+ *
+ * Some endpoints use 401 for a local failure -- an incorrect password on login
+ * or account deletion -- rather than an expired session, so those paths are
+ * excluded from the global handler.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
+const UNAUTHORIZED_EXEMPT_PATHS = new Set(['/auth/login', '/auth/signup', '/auth/account']);
+
+/** Lets the SSE transport report an expired session through the same path. */
+export function reportUnauthorized(path: string): void {
+  if (UNAUTHORIZED_EXEMPT_PATHS.has(path)) return;
+  unauthorizedHandler?.();
+}
+
 function buildUrl(path: string, query?: Record<string, string | number | undefined>): string {
   const url = `${config.baseUrl}${path}`;
   if (!query) return url;
@@ -65,11 +91,6 @@ function buildUrl(path: string, query?: Record<string, string | number | undefin
   }
   const qs = params.toString();
   return qs ? `${url}?${qs}` : url;
-}
-
-function authHeaders(): Record<string, string> {
-  const key = config.securityKey;
-  return key ? { APP_SECURITY_KEY: key } : {};
 }
 
 /**
@@ -91,6 +112,14 @@ export function extractErrorDetail(body: unknown): string | null {
         if (typeof item !== 'object' || item === null) return null;
         const entry = item as { msg?: unknown; loc?: unknown };
         if (typeof entry.msg !== 'string') return null;
+
+        // Pydantic wraps messages raised by field validators as
+        // "Value error, <our message>". The location prefix ("body.username")
+        // and the wrapper are implementation detail, not something to show.
+        if (entry.msg.startsWith('Value error, ')) {
+          return entry.msg.slice('Value error, '.length);
+        }
+
         const field = Array.isArray(entry.loc)
           ? entry.loc.filter((p) => typeof p === 'string' || typeof p === 'number').join('.')
           : '';
@@ -113,10 +142,7 @@ async function toApiError(response: Response): Promise<ApiError> {
   }
 
   if (response.status === 401) {
-    return new ApiError(
-      detail ?? 'The API key was rejected. Check the security key and try again.',
-      401,
-    );
+    return new ApiError(detail ?? 'Your session has expired. Please sign in again.', 401);
   }
   if (response.status === 404) {
     return new ApiError(detail ?? 'The requested resource was not found.', 404);
@@ -129,6 +155,12 @@ async function toApiError(response: Response): Promise<ApiError> {
   }
   if (response.status === 422) {
     return new ApiError(detail ?? 'The request contained invalid values.', 422);
+  }
+  if (response.status === 429) {
+    return new ApiError(
+      detail ?? 'Too many requests. Wait a moment and try again.',
+      429,
+    );
   }
   if (response.status >= 500) {
     return new ApiError(detail ?? 'The server could not complete the request.', response.status);
@@ -145,29 +177,33 @@ async function request<T>(
   try {
     response = await fetch(buildUrl(path, query), {
       ...init,
+      credentials: 'include',
       headers: {
         Accept: 'application/json',
-        ...authHeaders(),
         ...init.headers,
       },
     });
-  } catch (cause) {
+  } catch {
     // fetch only rejects on network-level failure, which in practice means
     // the backend is not running or the origin is not reachable.
     throw new ApiError(
-      'Could not reach the Memora API. Check that the backend is running.',
+      "Couldn't connect to Memora. Check your internet connection, then try again.",
       0,
       true,
     );
   }
 
-  if (!response.ok) throw await toApiError(response);
+  if (!response.ok) {
+    const error = await toApiError(response);
+    if (error.isAuthError) reportUnauthorized(path);
+    throw error;
+  }
 
   if (response.status === 204) return undefined as T;
 
   try {
     return (await response.json()) as T;
-  } catch (cause) {
+  } catch {
     throw new ApiError('The server returned a malformed response.', response.status);
   }
 }
@@ -185,8 +221,25 @@ export const http = {
     });
   },
 
-  delete<T>(path: string): Promise<T> {
-    return request<T>(path, { method: 'DELETE' });
+  /** DELETE with an optional JSON body, used by account deletion. */
+  delete<T>(path: string, body?: unknown): Promise<T> {
+    if (body === undefined) {
+      return request<T>(path, { method: 'DELETE' });
+    }
+    return request<T>(path, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** PATCH with a JSON body, used by session rename. */
+  patch<T>(path: string, body: unknown): Promise<T> {
+    return request<T>(path, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
   },
 
   /**
@@ -201,10 +254,5 @@ export const http = {
     return request<T>(path, { method: 'POST', body: form });
   },
 };
-
-/** Headers for the SSE request, which cannot go through `request()`. */
-export function streamHeaders(): Record<string, string> {
-  return { Accept: 'text/event-stream', ...authHeaders() };
-}
 
 export { buildUrl };

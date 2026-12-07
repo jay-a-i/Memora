@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     PROJECT_NAME: str        
     BACKEND_VERSION: str 
     CORS_ORIGINS: Annotated[list[str], NoDecode]
-    FRONTEND_URL: HttpUrl
+    FRONTEND_URL: str
+    REDIS_URL: str
 
     #Database
     DATABASE_URL: str

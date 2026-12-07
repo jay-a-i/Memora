@@ -8,10 +8,15 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
 from agent import checkpointer_manager, get_graph
 from api import router
-from core import settings
-from db import engine
+from core import settings, limiter
+from db import engine, check_db_health
+
+from schemas import HealthCheckResponse
 
 log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
 console_handler = logging.StreamHandler()
@@ -25,7 +30,6 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-
 
 
 @asynccontextmanager
@@ -58,6 +62,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -76,6 +83,22 @@ async def root():
         "project": settings.PROJECT_NAME,
         "version": settings.BACKEND_VERSION,
     }
+
+
+@app.get("/health", tags=["Health"], summary="Service and database health")
+async def health_root():
+    """Root-level health endpoint so external health checkers don't get 404s.
+
+    Mirrors /api/v1/health/ so load balancers and orchestrators can probe
+    either path.
+    """
+    db_info = await check_db_health()
+    healthy = db_info.get("status") == "healthy"
+    return HealthCheckResponse(
+        status="healthy" if healthy else "unhealthy",
+        database=db_info,
+        version=settings.BACKEND_VERSION,
+    )
 
 
 @app.exception_handler(Exception)

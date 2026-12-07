@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../components/chat/MessageList';
@@ -6,12 +6,15 @@ import { MessageComposer } from '../components/chat/MessageComposer';
 import { ToolActivity } from '../components/chat/ToolActivity';
 import { Button } from '../components/ui/Button';
 import { Notice } from '../components/ui/Notice';
-import { IconMenu, IconSidebar } from '../components/ui/Icon';
+import { IconCheck, IconClose, IconEdit, IconMenu, IconSidebar } from '../components/ui/Icon';
+import { ApiError } from '../api/client';
 import { useChat } from '../hooks/useChat';
 import { useSessions } from '../hooks/useSessions';
 import { useDocuments } from '../hooks/useDocuments';
 import { useTheme } from '../hooks/useTheme';
+import { SettingsModal } from '../components/settings/SettingsModal';
 import { readSidebarCollapsed, writeSidebarCollapsed } from '../utils/preferences';
+import { renameSession } from '../api/chat';
 import type { ChatSessionDto, DocumentDto } from '../types/api';
 
 /**
@@ -30,17 +33,33 @@ export function ChatPage() {
 
   const sessions = useSessions();
   const documents = useDocuments();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
 
   const { createSession, refresh: refreshSessions } = sessions;
   const { initialised, sessions: sessionList, restoreLastSession, rememberSession } = sessions;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed());
+  const [renameMode, setRenameMode] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamePending, setRenamePending] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [localTitle, setLocalTitle] = useState<string | null>(null);
 
   useEffect(() => {
     writeSidebarCollapsed(collapsed);
   }, [collapsed]);
+
+  // A rename belongs to one conversation; clear it when navigation changes
+  // sessions so the next title is never overwritten by an optimistic value.
+  useEffect(() => {
+    setRenameMode(false);
+    setRenameDraft('');
+    setRenamePending(false);
+    setRenameError(null);
+    setLocalTitle(null);
+  }, [sessionId]);
 
   /**
    * Resolves the session to stream into, creating one on first send so an
@@ -153,6 +172,11 @@ export function ChatPage() {
     navigate('/');
   }
 
+  function openSettings() {
+    setDrawerOpen(false);
+    setSettingsOpen(true);
+  }
+
   async function handleDeleteSession(session: ChatSessionDto) {
     const removed = await sessions.removeSession(session.id);
     // Navigate only after the backend confirms the delete. On failure the row
@@ -165,29 +189,72 @@ export function ChatPage() {
   }
 
   const activeTitle =
-    sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New chat';
+    localTitle ?? sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New chat';
+
+  function startRename() {
+    setRenameDraft(activeTitle);
+    setRenameError(null);
+    setRenameMode(true);
+  }
+
+  function cancelRename() {
+    setRenameMode(false);
+    setRenameDraft('');
+    setRenameError(null);
+  }
+
+  async function commitRename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sessionId || renamePending) return;
+
+    const title = renameDraft.trim();
+    if (!title) {
+      setRenameError('Enter a title for this conversation.');
+      return;
+    }
+    if (title === activeTitle) {
+      cancelRename();
+      return;
+    }
+
+    const previousTitle = localTitle;
+    setRenamePending(true);
+    setRenameError(null);
+    setLocalTitle(title);
+    try {
+      await renameSession(sessionId, { title });
+      void sessions.refresh();
+      setRenameMode(false);
+      setRenameDraft('');
+    } catch (cause) {
+      setLocalTitle(previousTitle);
+      setRenameError(
+        cause instanceof ApiError ? cause.message : 'Could not rename this conversation.',
+      );
+    } finally {
+      setRenamePending(false);
+    }
+  }
 
   const retryable =
     chat.error !== null && !chat.error.isClientRejection && !chat.error.isConflict;
 
   const disabledHint = chat.preparing
-    ? 'Starting the conversation...'
+    ? 'Starting your conversation…'
     : chat.loadingHistory
-      ? 'Loading the conversation...'
-      : 'Finish or resume the current response first';
+      ? 'Loading your conversation…'
+      : 'Finish the current response first';
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-app">
       {/* Collapsible static sidebar from the md breakpoint up. */}
       <aside
         id="desktop-sidebar"
-        aria-hidden={collapsed || undefined}
-        inert={collapsed || undefined}
         className={`hidden shrink-0 overflow-hidden transition-[width] duration-200 ease-out md:block ${
-          collapsed ? 'w-0' : 'w-[264px]'
+          collapsed ? 'w-16' : 'w-[264px]'
         }`}
       >
-        <div className="h-full w-[264px] border-r border-line">
+        <div className="h-full border-r border-line">
           <Sidebar
             sessions={sessions.sessions}
             activeSessionId={sessionId ?? null}
@@ -206,8 +273,9 @@ export function ChatPage() {
             onDeleteDocument={handleDeleteDocument}
             onDismissRejection={documents.dismissRejection}
             onRetryDocuments={() => void documents.refresh()}
-            theme={theme}
-            onToggleTheme={toggleTheme}
+            onOpenSettings={openSettings}
+            collapsed={collapsed}
+            onExpand={() => setCollapsed(false)}
           />
         </div>
       </aside>
@@ -229,16 +297,69 @@ export function ChatPage() {
             variant="ghost"
             size="sm"
             onClick={() => setCollapsed((value) => !value)}
-            aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-expanded={!collapsed}
             aria-controls="desktop-sidebar"
             className="hidden md:inline-flex"
             icon={<IconSidebar className="h-4 w-4" />}
           />
 
-          <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-ink">
-            {activeTitle}
-          </h1>
+          {renameMode ? (
+            <form
+              onSubmit={commitRename}
+              className="flex min-w-0 flex-1 items-center gap-1"
+            >
+              <input
+                value={renameDraft}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                aria-label="Conversation title"
+                maxLength={255}
+                autoFocus
+                onFocus={(event) => event.currentTarget.select()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    cancelRename();
+                  }
+                }}
+                className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1 text-sm font-medium text-ink outline-none focus:border-ink-muted"
+              />
+              <Button
+                type="submit"
+                variant="ghost"
+                size="sm"
+                disabled={renamePending}
+                aria-label="Save conversation title"
+                className="h-7 w-7 p-0"
+                icon={<IconCheck className="h-3.5 w-3.5" />}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={cancelRename}
+                disabled={renamePending}
+                aria-label="Cancel renaming"
+                className="h-7 w-7 p-0"
+                icon={<IconClose className="h-3.5 w-3.5" />}
+              />
+            </form>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-ink">
+                {activeTitle}
+              </h1>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={startRename}
+                aria-label="Rename conversation"
+                title="Rename conversation"
+                className="h-7 w-7 shrink-0 p-0 text-ink-muted"
+                icon={<IconEdit className="h-3.5 w-3.5" />}
+              />
+            </div>
+          )}
 
           {(chat.sending || chat.preparing) && (
             <span
@@ -250,6 +371,22 @@ export function ChatPage() {
             </span>
           )}
         </header>
+
+        {renameError && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-danger-border bg-danger-surface px-3 py-1.5 text-[11px] text-danger"
+          >
+            <span>{renameError}</span>
+            <button
+              type="button"
+              onClick={() => setRenameError(null)}
+              className="rounded px-1 font-medium underline underline-offset-2"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {chat.historyError && (
           <div className="px-3 pt-3 sm:px-5">
@@ -264,21 +401,21 @@ export function ChatPage() {
             <Notice
               title={
                 chat.error.isNetworkError
-                  ? 'Connection interrupted'
+                  ? 'Unable to connect'
                   : chat.error.isAuthError
-                    ? 'API key rejected'
+                    ? 'Sign in again'
                     : chat.error.isConflict
-                      ? 'Unfinished turn'
+                      ? 'Turn still in progress'
                       : chat.error.isValidationError
                         ? 'Invalid request'
-                        : 'The request failed'
+                        : 'Request failed'
               }
               onRetry={retryable ? () => void chat.retry() : undefined}
               onDismiss={chat.clearError}
               retryLabel={chat.needsResume ? 'Resume' : 'Retry'}
             >
               {chat.error.message}
-              {chat.interrupted && chat.hasPartialAnswer && ' The partial answer above was kept.'}
+              {chat.interrupted && chat.hasPartialAnswer && ' Your partial response was kept.'}
             </Notice>
           </div>
         )}
@@ -291,13 +428,13 @@ export function ChatPage() {
           <div className="px-3 pt-3 sm:px-5">
             <Notice
               tone="warning"
-              title={chat.interrupted ? 'Response interrupted' : 'Response not finished'}
+              title={chat.interrupted ? 'Response stopped' : 'Response not finished'}
               onRetry={() => void chat.retry()}
               retryLabel={chat.interrupted ? 'Resume' : 'Retry'}
             >
               {chat.interrupted
                 ? chat.hasPartialAnswer
-                  ? 'The previous turn was stopped before the backend finished. The partial answer above was kept; resume it to complete this turn.'
+                  ? 'The previous response was stopped before it finished. The partial answer above was kept; resume it to complete this turn.'
                   : 'This turn was interrupted and no partial answer was saved. Resume it to generate the response with the same question.'
                 : 'The last turn has no saved answer. Retry it before asking a new question.'}
             </Notice>
@@ -375,13 +512,19 @@ export function ChatPage() {
               onDeleteDocument={handleDeleteDocument}
               onDismissRejection={documents.dismissRejection}
               onRetryDocuments={() => void documents.refresh()}
-              theme={theme}
-              onToggleTheme={toggleTheme}
+              onOpenSettings={openSettings}
               onClose={() => setDrawerOpen(false)}
             />
           </div>
         </div>
       )}
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        onThemeChange={setTheme}
+      />
     </div>
   );
 }

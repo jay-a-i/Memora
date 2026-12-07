@@ -1,4 +1,5 @@
 from .for_auth_api import (
+    _hasher,
     hash_password,
     verify_password,
     create_user_session_token_and_token_hash,
@@ -26,6 +27,7 @@ from .for_docs_api import (
 
 
 __all__ = [
+    "_hasher",
     "hash_password",
     "verify_password",
     "create_user_session_token_and_token_hash",

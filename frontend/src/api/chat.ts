@@ -11,6 +11,7 @@ import type {
   ChatHistoryDto,
   ChatSessionCreateDto,
   ChatSessionDto,
+  ChatSessionUpdateDto,
 } from '../types/api';
 
 /** POST /chat/sessions -> 201 with the created session. */
@@ -49,4 +50,15 @@ export function getSessionHistory(
 /** DELETE /chat/sessions/{id} -> 204; messages cascade. */
 export function deleteSession(sessionId: string): Promise<void> {
   return http.delete<void>(`/chat/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+/** PATCH /chat/sessions/{id} -> renamed session. */
+export function renameSession(
+  sessionId: string,
+  payload: ChatSessionUpdateDto,
+): Promise<ChatSessionDto> {
+  return http.patch<ChatSessionDto>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}`,
+    payload,
+  );
 }

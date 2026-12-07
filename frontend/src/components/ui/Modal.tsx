@@ -7,6 +7,10 @@ interface ModalProps {
   title: string;
   description?: string;
   children: ReactNode;
+  /** `wide` is used by the two-column settings dialog. */
+  size?: 'default' | 'wide';
+  /** Overrides the body padding when the content manages its own layout. */
+  bodyClassName?: string;
 }
 
 /** Elements that can receive focus, used by the trap. */
@@ -18,9 +22,27 @@ const FOCUSABLE =
  * closes, and focus returns to the trigger on close. Background scroll is
  * locked for the duration.
  */
-export function Modal({ open, onClose, title, description, children }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  description,
+  children,
+  size = 'default',
+  bodyClassName = 'px-5 py-4',
+}: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
+
+  /*
+   * Callbacks are read through a ref so the open/close effect depends only on
+   * `open`. Otherwise an inline onClose from the parent would restart the
+   * effect on every parent render, stealing focus back into the dialog.
+   */
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -39,7 +61,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -68,14 +90,14 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
       document.body.style.overflow = overflow;
       previouslyFocused.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-[var(--overlay)]"
+        className="absolute inset-0 bg-[var(--overlay)] backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -85,9 +107,11 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="relative w-full max-w-md rounded-2xl border border-line bg-surface shadow-[0_24px_64px_-24px_rgb(0_0_0/0.55)] focus:outline-none"
+        className={`relative flex max-h-[calc(100dvh-2rem)] w-full flex-col rounded-2xl border border-line bg-surface shadow-[0_24px_64px_-24px_rgb(0_0_0/0.55)] focus:outline-none ${
+          size === 'wide' ? 'max-w-2xl' : 'max-w-md'
+        }`}
       >
-        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-ink">{title}</h2>
             {description && (
@@ -103,7 +127,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
             <IconClose className="h-4 w-4" />
           </button>
         </header>
-        <div className="px-5 py-4">{children}</div>
+        <div className={`min-h-0 flex-1 overflow-y-auto ${bodyClassName}`}>{children}</div>
       </div>
     </div>
   );

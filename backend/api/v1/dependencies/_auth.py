@@ -3,7 +3,6 @@ from typing import Final
 from datetime import timedelta, datetime, timezone
 
 from fastapi import Depends, status, HTTPException, Cookie, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +12,7 @@ from db import (
     get_db, User, UserSession,
     AuthToken, AuthTokenPurpose
 )
-from api.v1.utils.for_auth_api import (
+from api.v1.utils import (
     create_user_session_token_and_token_hash,
     hash_session_token, generate_auth_token
 )
@@ -26,7 +25,6 @@ _SESSION_TTL: Final[timedelta] = timedelta(days=7) #TTL = Time To Live
 _SESSION_REFRESH_THRESHOLD: Final[timedelta] = timedelta(days=1)
 _SESSION_ABSOLUTE_MAX: Final[timedelta] = timedelta(days=30)
 
-_BEARER = HTTPBearer(auto_error=False)
 
 EMAIL_VERIFICATION_TTL = timedelta(hours=24)
 PASSWORD_RESET_TTL = timedelta(hours=1)      # OWASP: 15–60 min is enough[reference:6]
@@ -98,23 +96,21 @@ async def _create_session(
 
 
 async def get_current_session(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER),
-    session_cookie: str | None = Cookie(default=None),
+    session_cookie: str | None = Cookie(
+        default=None,
+        alias=_SESSION_COOKIE_NAME
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> tuple[User, UserSession]:
-    raw_token = (
-        credentials.credentials if credentials is not None
-        else session_cookie
-    )
 
-    if not raw_token:
+    if not session_cookie:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token_hash = hash_session_token(credentials.credentials)
+    token_hash = hash_session_token(session_cookie)
     stmt = (
         select(User, UserSession)
         .join(UserSession, UserSession.user_id == User.id)

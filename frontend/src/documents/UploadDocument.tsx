@@ -70,7 +70,7 @@ export function UploadDocument({ onUpload, uploading, disabled = false }: Upload
         icon={<IconUpload className="h-3.5 w-3.5" />}
         className="w-full border-dashed"
       >
-        {uploading ? 'Uploading' : 'Upload document'}
+        {uploading ? 'Uploading' : 'Upload documents'}
       </Button>
 
       <p className="mt-1.5 px-0.5 text-[10px] leading-relaxed text-ink-muted">

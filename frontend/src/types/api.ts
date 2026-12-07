@@ -6,6 +6,39 @@
  * type error instead of a runtime surprise.
  */
 
+/** backend/schemas/auth_schemas.py: UserMetadata */
+export interface UserMetadataDto {
+  id: string;
+  username: string;
+  email: string;
+  role: 'user' | 'admin';
+  email_verified_at: string | null;
+}
+
+/** backend/schemas/auth_schemas.py: TokenResponse */
+export interface TokenResponseDto {
+  access_token: string;
+  token_type: 'bearer' | null;
+  expires_in: number;
+}
+
+/**
+ * backend/schemas/auth_schemas.py: UserResponse
+ *
+ * The access token is present in the JSON body but is never used by the
+ * frontend: the same request also sets the HttpOnly `memora_session` cookie,
+ * which is the only credential the browser should hold.
+ */
+export interface UserResponseDto {
+  access_token: TokenResponseDto;
+  user_metadata: UserMetadataDto;
+}
+
+/** backend/schemas/auth_schemas.py: VerificationResponse */
+export interface VerificationResponseDto {
+  message: string;
+}
+
 /** backend/schemas/chat_schemas.py: MessageRole */
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 
@@ -50,6 +83,11 @@ export interface ChatRequestDto {
 /** backend/schemas/chat_schemas.py: ChatSessionCreateSchema */
 export interface ChatSessionCreateDto {
   title?: string | null;
+}
+
+/** backend/schemas/chat_schemas.py: ChatSessionUpdateSchema */
+export interface ChatSessionUpdateDto {
+  title: string;
 }
 
 /** backend/schemas/chat_schemas.py: ChatSessionResponseSchema */

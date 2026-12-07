@@ -1,16 +1,21 @@
 /**
  * SSE parsing for POST /chat/stream.
  *
- * EventSource cannot be used here: the endpoint is POST-only and requires an
- * APP_SECURITY_KEY header, neither of which EventSource supports. The body is
- * therefore read from a fetch() ReadableStream and decoded here.
+ * EventSource cannot be used here: the endpoint is POST-only and must carry the
+ * HttpOnly session cookie, neither of which EventSource supports by default.
+ * The body is therefore read from a fetch() ReadableStream and decoded here.
  *
  * The parser follows the SSE framing rules that matter for this backend:
  * frames separated by a blank line, `data:` lines joined with newlines, and
  * comments (`:` prefixed) ignored.
  */
 
-import { ApiError, buildUrl, extractErrorDetail, streamHeaders } from '../api/client';
+import {
+  ApiError,
+  buildUrl,
+  extractErrorDetail,
+  reportUnauthorized,
+} from '../api/client';
 import type { ChatRequestDto, RetrievalSource, StreamEvent } from '../types/api';
 
 /** The backend's terminal sentinel, sent as a bare `data: [DONE]`. */
@@ -156,9 +161,10 @@ export async function streamChat({ request, signal, onEvent }: StreamChatOptions
   try {
     response = await fetch(buildUrl('/chat/stream'), {
       method: 'POST',
+      credentials: 'include',
       headers: {
+        Accept: 'text/event-stream',
         'Content-Type': 'application/json',
-        ...streamHeaders(),
       },
       body: JSON.stringify(request),
       signal,
@@ -179,7 +185,12 @@ export async function streamChat({ request, signal, onEvent }: StreamChatOptions
     } catch {
       // Fall through to the status message.
     }
-    throw new ApiError(detail ?? `The stream request failed (${response.status}).`, response.status);
+    const error = new ApiError(
+      detail ?? `The stream request failed (${response.status}).`,
+      response.status,
+    );
+    if (error.isAuthError) reportUnauthorized('/chat/stream');
+    throw error;
   }
 
   if (!response.body) {

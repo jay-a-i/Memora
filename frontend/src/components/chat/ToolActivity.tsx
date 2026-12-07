@@ -5,18 +5,14 @@ import type { ToolActivity as ToolActivityType } from '../../hooks/useChat';
 /**
  * Tool activity indicator.
  *
- * Kept quieter than the answer itself: a small icon plus one line of muted
- * text. Running tools are listed live; once the turn ends the whole block
- * collapses to a single summary line that can be reopened.
+ * Shows "Thinking..." while the assistant is preparing with no tool running,
+ * then lists each tool as it starts and finishes. Once the turn ends the
+ * block collapses to a single summary line that can be reopened.
+ *
+ * Everything lives in one slot above the assistant message so nothing jumps
+ * between the message bubble and the area above it.
  */
 
-/**
- * Maps a backend tool name to plain language.
- *
- * The backend reports raw LangChain tool names (hybrid_search, doc_inspector,
- * web_search). An unrecognised name falls back to the backend's own status
- * text, then to a readable form of the name, so new tools still get a label.
- */
 const TOOL_LABELS: Record<string, string> = {
   hybrid_search: 'Searching knowledge base',
   doc_inspector: 'Inspecting document',
@@ -47,7 +43,17 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
     if (active.length > 0) setExpanded(true);
   }, [active.length]);
 
-  if (active.length === 0 && completed.length === 0) return null;
+  if (active.length === 0 && completed.length === 0) {
+    // No tool activity at all: show "Thinking..." while streaming only.
+    if (!streaming) return null;
+
+    return (
+      <div className="mb-2.5 flex items-center gap-2 text-xs" role="status" aria-live="polite">
+        <IconSpinner className="h-3 w-3 text-ink-muted animate-[spin_1s_linear_infinite]" />
+        <span className="text-ink-soft">Thinking…</span>
+      </div>
+    );
+  }
 
   // Collapsed summary, shown only once the turn has finished.
   if (!streaming && !expanded) {
@@ -57,7 +63,7 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
         type="button"
         onClick={() => setExpanded(true)}
         aria-expanded={false}
-        className="mb-2.5 self-start text-[11px] text-ink-muted transition-colors hover:text-ink"
+        className="mb-2.5 self-start text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
       >
         {count === 1 ? '1 tool used' : `${count} tools used`}
       </button>
@@ -78,16 +84,19 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
       {entries.map((tool) => {
         const running = active.some((t) => t.name === tool.name);
         return (
-          <div key={tool.name} className="flex items-center gap-2 text-xs">
+          <div
+            key={tool.name}
+            className="flex items-center gap-2.5 rounded-lg border border-transparent bg-surface-raised px-3 py-1.5 hover:border-line transition-colors"
+          >
             {running ? (
-              <IconSpinner className="h-3 w-3 text-ink-muted" />
+              <IconSpinner className="h-3 w-3 shrink-0 text-ink-muted animate-[spin_1s_linear_infinite]" />
             ) : (
-              <IconSearch className="h-3 w-3 text-ink-muted" />
+              <IconSearch className="h-3 w-3 shrink-0 text-ink-muted" />
             )}
             <span
               className={
                 running
-                  ? 'font-medium text-ink-soft'
+                  ? 'font-medium text-ink'
                   : 'text-ink-muted line-through decoration-line'
               }
             >
@@ -102,7 +111,7 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
           type="button"
           onClick={() => setExpanded(false)}
           aria-expanded={true}
-          className="self-start text-[11px] text-ink-muted transition-colors hover:text-ink"
+          className="self-start text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
         >
           Hide tool activity
         </button>

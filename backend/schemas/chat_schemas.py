@@ -61,6 +61,10 @@ class ChatSessionCreateSchema(BaseModel):
     title: Optional[str] = Field(default="New Chat", max_length=255)
 
 
+class ChatSessionUpdateSchema(BaseModel):
+    title: str = Field(max_length=255)
+
+
 class ChatSessionResponseSchema(BaseModel):
     id: UUID
     title: str

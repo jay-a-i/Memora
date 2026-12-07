@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { IconChevron, IconDocument } from '../ui/Icon';
 import type { RetrievalSource } from '../../types/api';
 
 /**
- * Source list rendered beneath an assistant answer.
+ * Document sources for one completed assistant answer.
  *
- * Populated from accumulated `sources` events (live) or from the sources
- * persisted with the assistant message (after a reload). Every value shown
- * comes from the backend; an answer with no sources simply has no section.
+ * Rendered only after the assistant has finished responding. A compact
+ * single-line bar expands into a scrollable metadata card. It never renders
+ * when the turn produced no sources. Every value shown comes from the
+ * backend; missing fields are simply omitted. Snippets are intentionally not
+ * displayed -- this card shows attribution metadata only.
  */
 
 interface SourcesProps {
@@ -17,7 +19,7 @@ interface SourcesProps {
 /** Builds the secondary line: filename, chunk index and score if present. */
 function describeSource(source: RetrievalSource): string {
   const parts: string[] = [];
-  if (source.filename) parts.push(source.filename);
+  if (source.filename && source.filename !== source.label) parts.push(source.filename);
   if (source.chunk !== undefined) parts.push(`Chunk ${source.chunk}`);
   if (source.score !== undefined) parts.push(`Score ${source.score.toFixed(2)}`);
   return parts.join(' · ');
@@ -33,53 +35,65 @@ function sourceKey(source: RetrievalSource, index: number): string {
 
 export function Sources({ sources }: SourcesProps) {
   const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
 
   if (!sources || sources.length === 0) return null;
 
   return (
-    <section className="mt-5 border-t border-line pt-3.5">
+    <section className="mt-6 border-t border-line pt-4">
       <button
         type="button"
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => setExpanded((value) => !value)}
         aria-expanded={expanded}
-        className="group flex w-full items-center gap-1.5 text-left text-xs font-medium text-ink-soft transition-colors hover:text-ink"
+        aria-controls={panelId}
+        className="group flex w-full items-center gap-2.5 rounded-lg border border-line bg-surface px-3 py-2 text-left transition-colors hover:bg-surface-hover"
       >
+        <IconDocument className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+        <span className="truncate text-xs font-semibold text-ink group-hover:text-ink">
+          Document Sources
+        </span>
+        <span className="flex-none tabular-nums text-[11px] font-medium text-ink-muted">
+          {sources.length}
+        </span>
         <IconChevron
-          className={`h-3 w-3 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+          className={`ml-auto h-3 w-3 shrink-0 text-ink-muted transition-transform duration-200 ${
+            expanded ? 'rotate-90' : ''
+          }`}
         />
-        <span>Sources</span>
-        <span className="tabular-nums text-ink-muted">{sources.length}</span>
       </button>
 
       {expanded && (
-        <ol className="mt-2.5 space-y-2">
-          {sources.map((source, index) => {
-            const detail = describeSource(source);
-            return (
-              <li
-                key={sourceKey(source, index)}
-                className="rounded-xl border border-line bg-surface px-3 py-2"
-              >
-                <div className="flex items-start gap-2">
-                  <IconDocument className="mt-0.5 h-3.5 w-3.5 text-ink-muted" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-ink">{source.label}</p>
-
-                    {detail && (
-                      <p className="mt-0.5 truncate text-[11px] text-ink-muted">{detail}</p>
-                    )}
-
-                    {source.snippet && (
-                      <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-ink-soft">
-                        {source.snippet}
+        <div
+          id={panelId}
+          className="mt-2.5 rounded-xl border border-line bg-surface p-3 scrollbar-thin max-h-64 overflow-y-auto pr-1"
+        >
+          <ol className="space-y-2">
+            {sources.map((source, index) => {
+              const detail = describeSource(source);
+              return (
+                <li
+                  key={sourceKey(source, index)}
+                  className="rounded-lg border border-transparent bg-surface-raised px-3 py-2.5 hover:border-line transition-colors"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <IconDocument className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-medium text-ink">
+                        {source.label}
                       </p>
-                    )}
+
+                      {detail && (
+                        <p className="mt-1 break-words text-[11px] text-ink-muted">
+                          {detail}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
       )}
     </section>
   );

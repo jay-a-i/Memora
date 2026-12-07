@@ -38,15 +38,16 @@ export function MessageItem({ message, animate = false }: MessageItemProps) {
     <div className={`px-1 py-3 ${enter}`}>
       <div className="max-w-3xl">
         {isEmpty && message.streaming ? (
-          // Nothing has arrived yet; the tool indicator carries the moment.
-          <p className="text-sm italic text-ink-muted">Thinking...</p>
+          // Nothing has arrived yet; the ToolActivity slot above carries the moment.
+          <p className="text-sm italic text-ink-muted">Thinking…</p>
         ) : (
           <Markdown>{message.content}</Markdown>
         )}
 
         {message.streaming && !isEmpty && <StreamingCursor />}
 
-        <Sources sources={message.sources} />
+        {/* Sources appear only after the assistant has finished responding. */}
+        {!message.streaming && <Sources sources={message.sources} />}
       </div>
     </div>
   );

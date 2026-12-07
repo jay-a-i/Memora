@@ -9,6 +9,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- ============================================================
 CREATE TABLE IF NOT EXISTS users (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    username            VARCHAR(128) NOT NULL UNIQUE,
     email               VARCHAR(255) NOT NULL UNIQUE,
     hashed_password     TEXT NOT NULL,
     email_verified_at   TIMESTAMPTZ,
@@ -39,9 +40,9 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 
 CREATE TABLE If NOT EXISTS auth_tokens (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE
-    purpose             VARCHAR(50) NOT NULL
-    token_hash          TEXT NOT NULL UNIQUE
+    user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose             VARCHAR(50) NOT NULL,
+    token_hash          TEXT NOT NULL UNIQUE,
     expires_at          TIMESTAMPTZ NOT NULL,
     used_at             TIMESTAMPTZ,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()

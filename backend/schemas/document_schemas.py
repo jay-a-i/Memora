@@ -40,7 +40,7 @@ class DocumentChunkResponse(BaseModel):
     content: str
     metadata: dict[str, Any] = Field(
         default_factory=dict,
-        validation_alias=AliasChoices("metadata", "metadata_"),
+        validation_alias=AliasChoices("metadata_", "metadata"),
     )
 
     model_config = ConfigDict(from_attributes=True)

@@ -7,6 +7,8 @@ from .auth_schemas import (
     ForgotPasswordRequest,
     ResetPasswordRequest,
     VerifyEmailRequest,
+    VerificationResponse,
+    DeleteAccountRequest,
 )
 
 from .chat_schemas import (
@@ -17,6 +19,7 @@ from .chat_schemas import (
     ChatSessionCreateSchema,
     ChatSessionResponseSchema,
     ChatHistoryResponseSchema,
+    ChatSessionUpdateSchema
 )
 
 from .common_schemas import (
@@ -43,6 +46,8 @@ __all__ = [
     "ForgotPasswordRequest",
     "ResetPasswordRequest",
     "VerifyEmailRequest",
+    "VerificationResponse",
+    "DeleteAccountRequest",
     "MessageRole",
     "ChatSourceSchema",
     "ChatMessageSchema",
@@ -50,6 +55,7 @@ __all__ = [
     "ChatSessionCreateSchema",
     "ChatSessionResponseSchema",
     "ChatHistoryResponseSchema",
+    "ChatSessionUpdateSchema",
     "HealthCheckResponse",
     "ErrorResponse",
     "DocumentStatus",

@@ -17,7 +17,7 @@ Only two additional runtime dependencies were added beyond the stack above:
 
 ```bash
 cd frontend
-cp .env.example .env      # then fill in VITE_APP_SECURITY_KEY
+cp .env.example .env
 npm install
 npm run dev               # http://localhost:3000
 ```
@@ -39,17 +39,13 @@ blocked by preflight.
 | Variable | Purpose |
 | --- | --- |
 | `VITE_API_BASE_URL` | API root, including the `/api/v1` prefix |
-| `VITE_APP_SECURITY_KEY` | Sent as the `APP_SECURITY_KEY` request header |
 
-`VITE_APP_SECURITY_KEY` must match `APP_API_KEY` in the backend's `app.env`.
-
-**On the key:** the backend authenticates with a custom `APP_SECURITY_KEY`
-header (not `Authorization: Bearer`). Anything shipped to a browser is readable
-by the user, so this is a local/demo convenience, not a secret. All of it lives
-behind `src/config.ts` and the `authHeaders()` helper in `src/api/client.ts`,
-so swapping in real user auth means replacing one function — no call sites
-change. A key can also be supplied at runtime via localStorage (see
-`config.setSecurityKey`), which overrides the build-time value.
+Authentication uses the backend's PostgreSQL-backed HttpOnly
+`memora_session` cookie. Every request — including the SSE `fetch()` — sends
+`credentials: 'include'`; no token or API key is stored in localStorage,
+sessionStorage or React state. `AuthProvider` resolves the session with
+`GET /auth/me` before the app renders and returns the UI to the sign-in screen
+when the backend reports an expired session.
 
 ## Backend contract
 
@@ -58,6 +54,10 @@ both derived from the backend Pydantic schemas. No component calls `fetch`.
 
 | Route | Notes |
 | --- | --- |
+| `POST /auth/signup`, `/auth/login`, `/auth/logout`, `/auth/logout-all` | Cookie sessions |
+| `GET /auth/me` | Current user, including `email_verified_at` |
+| `POST /auth/resend-verification`, `/auth/verify-email` | Email verification |
+| `DELETE /auth/account` | Password-confirmed account deletion |
 | `POST /chat/stream` | SSE over **POST** — see below |
 | `POST /chat/sessions` | 201 with the new session |
 | `GET /chat/sessions` | Most recently active first |
@@ -71,9 +71,10 @@ both derived from the backend Pydantic schemas. No component calls `fetch`.
 
 Four contract details that drove real implementation decisions:
 
-1. **`EventSource` cannot be used.** `POST /chat/stream` is a POST and needs a
-   custom header, neither of which `EventSource` supports. The stream is read
-   from a `fetch()` `ReadableStream` and parsed in `src/utils/sse.ts`.
+1. **`EventSource` cannot be used.** `POST /chat/stream` is a POST and must
+   carry the session cookie, neither of which `EventSource` supports by
+   default. The stream is read from a `fetch()` `ReadableStream` with
+   `credentials: 'include'` and parsed in `src/utils/sse.ts`.
 
 2. **The server discards text emitted before a tool boundary.** `chat.py`
    resets `current_parts` on both `tool_start` and `tool_end` and persists only
@@ -104,36 +105,41 @@ so the reader's position does not jump.
 
 `Sources.tsx` renders the `sources` events the backend emits from
 `hybrid_search` results (filename, document id, chunk index, score and a text
-snippet). Values are displayed as received; nothing is fabricated when an
-answer has no sources.
+snippet) as a compact **Document Sources** bar that expands into a scrollable
+list. Events are accumulated and deduplicated per turn, then persisted by the
+backend with the assistant message, so citations also survive a reload.
 
 ## Layout
 
 ```
 src/
-  api/         transport + one module per resource (client, chat, documents)
+  api/         transport + one module per resource (client, auth, chat, documents)
+  auth/        AuthProvider and the useAuth hook
   components/
-    ui/        Button, Icon, Modal, Notice, Skeleton, ErrorBoundary
+    ui/        Button, Icon, Modal, Notice, Skeleton, TextField, ErrorBoundary
     chat/      MessageList, MessageItem, MessageComposer, ToolActivity, Sources
-  sidebar/     Sidebar, SessionList, SessionItem
+    auth/      AuthLayout
+    settings/  SettingsModal, ThemeSettings, AccountSettings
+  sidebar/     Sidebar, ProfileMenu, SessionList, SessionItem
   documents/   UploadDocument, DocumentItem, DocumentStatusBadge
-  hooks/       useChat, useSessions, useDocuments
+  hooks/       useChat, useSessions, useDocuments, useTheme
   types/       mirrors of the backend schemas
-  pages/       ChatPage
-  utils/       sse.ts
-  config.ts    env + auth resolution
+  pages/       ChatPage, LoginPage, SignupPage, VerifyEmailPage
+  utils/       sse.ts, preferences.ts
+  config.ts    API base URL and shared limits
 ```
 
 State is React state and hooks only — no Redux or global store. The backend
-stays the source of truth for chat, sessions and documents; localStorage holds
-just the last active session id (and, optionally, a runtime API-key override).
+stays the source of truth for auth, chat, sessions and documents; localStorage
+holds only the last active session id, the selected theme and the sidebar
+collapse preference.
 
 ## Design system
 
-A single neutral grey hue. Every surface, border and text colour is the same
-grey at a different lightness or opacity — there is no second hue anywhere in
-`src/index.css`. Document states are separated by icon, border weight,
-letter-spacing and opacity rather than colour:
+A neutral grey palette. Surfaces, borders and text are the same grey at
+different lightness or opacity, with one reserved red token used only for
+destructive account actions. Document states are separated by icon, border
+weight, letter-spacing and opacity rather than colour:
 
 - **PROCESSING** — spinner icon, muted text
 - **COMPLETED** — check icon, muted text

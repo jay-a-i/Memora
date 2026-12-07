@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '../components/ui/Button';
 import {
-  IconCompose,
+  IconChat,
+  IconChevron,
   IconClose,
-  IconMoon,
-  IconSun,
+  IconCompose,
+  IconDocument,
+  IconUpload,
 } from '../components/ui/Icon';
 import { Notice } from '../components/ui/Notice';
 import { Modal } from '../components/ui/Modal';
@@ -12,19 +14,20 @@ import { DocumentItem } from '../documents/DocumentItem';
 import { DocumentSkeleton, EmptyState } from '../components/ui/Skeleton';
 import { SessionList } from './SessionList';
 import { UploadDocument } from '../documents/UploadDocument';
-import { config } from '../config';
+import { ProfileMenu } from './ProfileMenu';
+import { ACCEPTED_UPLOAD_ATTRIBUTE } from '../config';
 import type { ChatSessionDto, DocumentDto } from '../types/api';
 import type { ApiError } from '../api/client';
 import type { UploadRejection } from '../hooks/useDocuments';
-import type { Theme } from '../utils/preferences';
 
 /**
- * Application sidebar: branding, new chat, session history, documents and the
- * theme control.
+ * Application sidebar.
  *
- * On desktop it is the fixed column whose width the page controls. On narrow
- * screens the same component is rendered inside a drawer; the close button is
- * only shown there.
+ * Expanded, it follows the workspace order: brand, upload, uploaded files,
+ * new chat, conversation history, then the pinned account button. Collapsed to
+ * a rail on desktop, the same actions remain available as icons with native
+ * tooltips. Both variants stay mounted and cross-fade while the shell animates
+ * its width, so opening and closing never produces a blank panel.
  */
 
 interface SidebarProps {
@@ -48,8 +51,12 @@ interface SidebarProps {
   onDismissRejection: () => void;
   onRetryDocuments: () => void;
 
-  theme: Theme;
-  onToggleTheme: () => void;
+  onOpenSettings: () => void;
+
+  /** True when rendered as the narrow desktop rail. */
+  collapsed?: boolean;
+  /** Expands the desktop sidebar from a rail action. */
+  onExpand?: () => void;
 
   /** True when rendered as a drawer; the close button is only shown then. */
   onClose?: () => void;
@@ -74,13 +81,16 @@ export function Sidebar(props: SidebarProps) {
     onDeleteDocument,
     onDismissRejection,
     onRetryDocuments,
-    theme,
-    onToggleTheme,
+    onOpenSettings,
+    collapsed = false,
+    onExpand,
     onClose,
   } = props;
 
   const [sessionPendingDelete, setSessionPendingDelete] = useState<ChatSessionDto | null>(null);
   const [documentPendingDelete, setDocumentPendingDelete] = useState<DocumentDto | null>(null);
+  const [filesOpen, setFilesOpen] = useState(true);
+  const railInputRef = useRef<HTMLInputElement>(null);
 
   async function confirmSessionDelete() {
     if (!sessionPendingDelete) return;
@@ -96,146 +106,235 @@ export function Sidebar(props: SidebarProps) {
     await onDeleteDocument(target);
   }
 
-  const nextTheme = theme === 'dark' ? 'light' : 'dark';
+  async function handleRailFile(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    await onUpload(file);
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar">
-      <header className="flex items-center justify-between px-4 pb-2.5 pt-4">
-        <span className="text-[15px] font-semibold tracking-tight text-ink">Memora</span>
-        {onClose && (
+    <div className="relative h-full w-full bg-sidebar md:w-[264px]">
+      {/* Expanded layout */}
+      <div
+        inert={collapsed || undefined}
+        aria-hidden={collapsed || undefined}
+        className={`absolute inset-y-0 left-0 flex w-full flex-col bg-sidebar transition-opacity duration-150 ${
+          collapsed ? 'pointer-events-none opacity-0' : 'opacity-100'
+        }`}
+      >
+        <header className="flex items-center justify-between px-4 pb-2 pt-4">
+          <span className="text-[15px] font-semibold tracking-tight text-ink">Memora</span>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close navigation"
+              className="-mr-1 rounded-lg p-1 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+            >
+              <IconClose className="h-4 w-4" />
+            </button>
+          )}
+        </header>
+
+        {/* Upload sits directly under the brand, as the primary first action. */}
+        <UploadDocument onUpload={onUpload} uploading={uploading} />
+
+        <section aria-label="Uploaded files" className="mt-1 shrink-0 border-t border-line">
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close navigation"
-            className="-mr-1 rounded-lg p-1 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+            onClick={() => setFilesOpen((value) => !value)}
+            aria-expanded={filesOpen}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-left transition-colors hover:bg-surface-raised"
           >
-            <IconClose className="h-4 w-4" />
+            <span className="text-[10px] font-semibold uppercase tracking-[0.09em] text-ink-muted">
+              Uploaded Files
+            </span>
+            <span className="flex items-center gap-2">
+              {documents.length > 0 && (
+                <span className="tabular-nums text-[10px] text-ink-muted">
+                  {documents.length}
+                </span>
+              )}
+              <IconChevron
+                className={`h-3 w-3 text-ink-muted transition-transform ${
+                  filesOpen ? 'rotate-90' : ''
+                }`}
+              />
+            </span>
           </button>
-        )}
-      </header>
 
-      <div className="px-3">
-        <Button
-          variant="subtle"
-          onClick={onNewChat}
-          icon={<IconCompose className="h-4 w-4" />}
-          className="w-full justify-start"
-        >
-          New Chat
-        </Button>
-      </div>
-
-      {/* Sessions take the flexible space; the list scrolls independently. */}
-      <nav
-        aria-label="Conversations"
-        className="scrollbar-thin mt-3 min-h-0 flex-1 overflow-y-auto"
-      >
-        <h2 className="px-4 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-ink-muted">
-          Conversations
-        </h2>
-
-        {sessionsError && (
-          <div className="px-3 pb-2">
-            <Notice
-              title={sessionsError.isAuthError ? 'API key rejected' : 'Could not load conversations'}
-              onRetry={onRetrySessions}
-            >
-              {sessionsError.message}
-            </Notice>
-          </div>
-        )}
-
-        <SessionList
-          sessions={sessions}
-          activeId={activeSessionId}
-          loading={sessionsLoading}
-          onSelect={(id) => {
-            onSelectSession(id);
-            onClose?.();
-          }}
-          onDelete={setSessionPendingDelete}
-          onNewChat={onNewChat}
-        />
-      </nav>
-
-      <section aria-label="Documents" className="max-h-[45%] shrink-0 border-t border-line">
-        <div className="flex items-center justify-between px-4 pb-1.5 pt-3">
-          <h2 className="text-[10px] font-semibold uppercase tracking-[0.09em] text-ink-muted">
-            Documents
-          </h2>
-          {documents.length > 0 && (
-            <span className="tabular-nums text-[10px] text-ink-muted">{documents.length}</span>
-          )}
-        </div>
-
-        {documentsError && (
-          <div className="px-3 pb-2">
-            <Notice title="Could not load documents" onRetry={onRetryDocuments}>
-              {documentsError.message}
-            </Notice>
-          </div>
-        )}
-
-        {uploadRejection && (
-          <div className="px-3 pb-2">
-            <Notice
-              tone="warning"
-              title="Upload failed"
-              onDismiss={onDismissRejection}
-            >
-              <span className="font-medium text-ink">{uploadRejection.filename}</span>
-              <span className="mt-0.5 block">{uploadRejection.reason}</span>
-            </Notice>
-          </div>
-        )}
-
-        <div className="scrollbar-thin min-h-0 overflow-y-auto">
-          {documentsLoading ? (
-            <div className="space-y-1 px-3 pb-2">
-              <DocumentSkeleton />
-              <DocumentSkeleton />
+          {documentsError && (
+            <div className="px-3 pb-2">
+              <Notice title="Unable to load documents" onRetry={onRetryDocuments}>
+                {documentsError.message}
+              </Notice>
             </div>
-          ) : documents.length === 0 ? (
-            <EmptyState
-              title="No documents"
-              description="Upload a file and Memora will index it for retrieval."
-            />
-          ) : (
-            <ul role="list" className="space-y-0.5 px-2 pb-1">
-              {documents.map((document) => (
-                <li key={document.id}>
-                  <DocumentItem document={document} onDelete={setDocumentPendingDelete} />
-                </li>
-              ))}
-            </ul>
           )}
+
+          {uploadRejection && (
+            <div className="px-3 pb-2">
+              <Notice tone="warning" title="Upload could not complete" onDismiss={onDismissRejection}>
+                <span className="font-medium text-ink">{uploadRejection.filename}</span>
+                <span className="mt-0.5 block">{uploadRejection.reason}</span>
+              </Notice>
+            </div>
+          )}
+
+          {filesOpen && (
+            <div className="scrollbar-thin max-h-[26vh] min-h-0 overflow-y-auto">
+              {documentsLoading ? (
+                <div className="space-y-1 px-3 pb-2">
+                  <DocumentSkeleton />
+                  <DocumentSkeleton />
+                </div>
+              ) : documents.length === 0 ? (
+                <EmptyState
+                  title="No documents yet"
+                  description="Upload a file and Memora will index it so you can ask questions about it."
+                />
+              ) : (
+                <ul role="list" className="space-y-0.5 px-2 pb-2">
+                  {documents.map((document) => (
+                    <li key={document.id}>
+                      <DocumentItem document={document} onDelete={setDocumentPendingDelete} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+
+        <div className="border-t border-line px-3 py-2.5">
+          <Button
+            variant="subtle"
+            onClick={onNewChat}
+            icon={<IconCompose className="h-4 w-4" />}
+            className="w-full justify-start"
+          >
+            New Chat
+          </Button>
         </div>
 
-        <UploadDocument onUpload={onUpload} uploading={uploading} />
-      </section>
-
-      <div className="border-t border-line p-2">
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={`Switch to ${nextTheme} theme`}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+        {/* The conversation list owns the remaining height and scrolls alone. */}
+        <nav
+          aria-label="Conversations"
+          className="scrollbar-thin min-h-0 flex-1 overflow-y-auto border-t border-line pt-1"
         >
-          {theme === 'dark' ? (
-            <IconSun className="h-3.5 w-3.5" />
-          ) : (
-            <IconMoon className="h-3.5 w-3.5" />
+          <h2 className="px-4 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-ink-muted">
+            Conversations
+          </h2>
+
+          {sessionsError && (
+            <div className="px-3 pb-2">
+              <Notice
+                title={
+                  sessionsError.isAuthError ? 'Please sign in again' : 'Unable to load conversations'
+                }
+                onRetry={onRetrySessions}
+              >
+                {sessionsError.message}
+              </Notice>
+            </div>
           )}
-          <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
-        </button>
+
+          <SessionList
+            sessions={sessions}
+            activeId={activeSessionId}
+            loading={sessionsLoading}
+            onSelect={(id) => {
+              onSelectSession(id);
+              onClose?.();
+            }}
+            onDelete={setSessionPendingDelete}
+            onNewChat={onNewChat}
+          />
+        </nav>
+
+        {/* Pinned account control with the Settings / Log out menu. */}
+        <div className="shrink-0 border-t border-line p-2">
+          <ProfileMenu collapsed={false} onOpenSettings={onOpenSettings} />
+        </div>
       </div>
 
-      {!config.hasSecurityKey() && (
-        <p className="border-t border-line px-4 py-2.5 text-[11px] leading-relaxed text-ink-muted">
-          No API key set. Add <code className="font-mono">VITE_APP_SECURITY_KEY</code> to the
-          frontend environment.
-        </p>
-      )}
+      {/* Desktop rail */}
+      <div
+        inert={!collapsed || undefined}
+        aria-hidden={!collapsed || undefined}
+        className={`absolute inset-y-0 left-0 flex w-16 flex-col items-center bg-sidebar py-3 transition-opacity duration-150 ${
+          collapsed ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <span
+          title="Memora"
+          className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-raised text-xs font-semibold text-ink"
+        >
+          M
+        </span>
+
+        <div className="mt-4 flex flex-col gap-1">
+          <input
+            ref={railInputRef}
+            type="file"
+            accept={ACCEPTED_UPLOAD_ATTRIBUTE}
+            onChange={(event) => {
+              void handleRailFile(event.target.files);
+              event.target.value = '';
+            }}
+            disabled={uploading}
+            className="sr-only"
+            aria-label="Choose a document to upload"
+          />
+
+          <button
+            type="button"
+            title={uploading ? 'Uploading…' : 'Upload documents'}
+            aria-label="Upload documents"
+            onClick={() => railInputRef.current?.click()}
+            disabled={uploading}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <IconUpload className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            title={`Uploaded files${documents.length ? ` (${documents.length})` : ''}`}
+            aria-label="Show uploaded files"
+            onClick={onExpand}
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+          >
+            <IconDocument className="h-4 w-4" />
+            {documents.length > 0 && (
+              <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-ink-muted" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            title="New chat"
+            aria-label="New chat"
+            onClick={onNewChat}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+          >
+            <IconCompose className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            title="Show conversations"
+            aria-label="Show conversations"
+            onClick={onExpand}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+          >
+            <IconChat className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-auto pt-2">
+          <ProfileMenu collapsed onOpenSettings={onOpenSettings} />
+        </div>
+      </div>
 
       <Modal
         open={sessionPendingDelete !== null}

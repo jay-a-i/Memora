@@ -23,6 +23,10 @@
   --color-ink-soft: var(--text-secondary);
   --color-ink-muted: var(--text-muted);
 
+  --color-danger: var(--danger);
+  --color-danger-surface: var(--danger-surface);
+  --color-danger-border: var(--danger-border);
+
   --font-sans:
     'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
     'Helvetica Neue', Arial, sans-serif;
@@ -91,6 +95,11 @@
     --scrollbar-thumb-hover: #5c5c5c;
     --overlay: rgb(0 0 0 / 0.62);
 
+    /* Reserved for destructive account actions. */
+    --danger: #f08080;
+    --danger-surface: rgb(240 128 128 / 0.08);
+    --danger-border: rgb(240 128 128 / 0.42);
+
     color-scheme: dark;
   }
 
@@ -112,6 +121,10 @@
     --scrollbar-thumb: #c9c9c9;
     --scrollbar-thumb-hover: #adadad;
     --overlay: rgb(0 0 0 / 0.28);
+
+    --danger: #b42318;
+    --danger-surface: rgb(180 35 24 / 0.06);
+    --danger-border: rgb(180 35 24 / 0.32);
 
     color-scheme: light;
   }

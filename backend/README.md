@@ -5,29 +5,38 @@ I'm currently restructuring the project's architecture and folder layout is in t
 ├── backend/
     ├── agent/
     │   ├── __init__.py                      
-    │   ├── _loop.py                         # Core ReAct loop engine
-    │   ├── checkpointer.py                  # PostgreSQL checkpointer for the Agent
-    │   ├── prompts.py                       # System prompt
-    │   └── state.py                         # Agent execution state dataclasses
+    │   ├── _loop.py                        # Core ReAct loop engine
+    │   ├── checkpointer.py                 # PostgreSQL checkpointer for the Agent
+    │   ├── prompts.py                      # System prompt
+    │   └── state.py                        # Agent execution state dataclasses
     │
     ├── api/
     │   ├── v1/
-    │   │   └── endpoints/
-    │   │       ├── auth.py                  # Authentication 
-    │   │       ├── chat.py                  # SSE streaming endpoint for agentic RAG
-    │   │       ├── documents.py             # Document upload & ingestion triggers
-    │   │       └── health.py                # Health Check 
-    │   ├── __init__.py                      
+    │   │   ├── dependencies/
+    │   │   │   ├── __init__.py               
+    │   │   │   ├── _auth.py                # Dependencies for authentication related endpoints
+    │   │   │   └── _chat.py                # Dependencies for chat related endpoints
+    │   │   ├── endpoints/
+    │   │   │   ├── auth.py                 # Authentications endpoints
+    │   │   │   ├── chat.py                 # SSE streaming endpoint for agentic RAG
+    │   │   │   ├── documents.py            # Document upload & ingestion triggers endpoint
+    │   │   │   └── health.py               # Health Check endpoint
+    │   │   └── utils/
+    │   │       ├── __init__.py               
+    │   │       ├── for_auth_api.py          # Utilities for Authentication related endpoints 
+    │   │       ├── for_chat_api.py          # Utilities for Chat related endpoints 
+    │   │       └── for_docs_api.py          # Utilities for Documents Services related endpoints 
+    │   ├── __init__.py                     
     │   └── _router.py                       # Router aggregation
     │
     ├── core/
     │   ├── __init__.py                      
     │   ├── config.py                        # Pydantic BaseSettings (keys, DB URL, settings for whole app)
-    │   ├── errors.py                        # Client-safe error messages
-    │   └── security.py                      # API key validation
+    │   └── errors.py                        # Client-safe error messages
     │
     ├── db/
     │   ├── models/                          # ORM Models 
+    │   │   ├── auth_token.py                # ORM Models for AuthTokens
     │   │   ├── base.py                      # One Base class for all ORM models
     │   │   ├── chat.py                      # ORM Models for ChatSessions and ChatMessages
     │   │   ├── document.py                  # ORM Models for Document and DocumentsChunk
@@ -37,16 +46,17 @@ I'm currently restructuring the project's architecture and folder layout is in t
     │   └── schema.sql                       # SQL Database reference schema
     │
     ├── schemas/                             # Pydantic API schemas for request/response
-    │   ├── __init__.py                      
-    │   ├── chat_schemas.py                  # schemas for chat-messages/sessions/history 
+    │   ├── __init__.py       
+    │   ├── auth_scheams.py                  # schemas for user auth related endpoints              
+    │   ├── chat_schemas.py                  # schemas for chat-messages/sessions/history related endpoints
     │   ├── common_schemas.py                # schemas for health check/error responses
-    │   ├── document_schemas.py              # schemas for chat-messages/sessions/history
-    │   └── user_scheams.py                  # schemas for user authentication
+    │   └── document_schemas.py              # schemas for documents/documents_chunks related endpoints 
     │
     ├── services/
     │   ├── __init__.py      
     │   ├── chunking.py                      # Chunk the markdown file                
     │   ├── doc_to_md.py                     # Convert the Target file to a markdown file
+    │   ├── email.py                         # Email services
     │   ├── embedding.py                     # Embeddings via Cohere
     │   └── ingestion.py                     # Background pipeline logic
     │                   

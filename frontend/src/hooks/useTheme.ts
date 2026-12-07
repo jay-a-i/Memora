@@ -8,7 +8,11 @@ import { readTheme, writeTheme, type Theme } from '../utils/preferences';
  * component. Dark is the default; the operating system preference is
  * deliberately ignored unless the user has chosen light.
  */
-export function useTheme(): { theme: Theme; toggleTheme: () => void } {
+export function useTheme(): {
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+  toggleTheme: () => void;
+} {
   const [theme, setTheme] = useState<Theme>(() => readTheme());
 
   useEffect(() => {
@@ -20,5 +24,5 @@ export function useTheme(): { theme: Theme; toggleTheme: () => void } {
     setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  return { theme, toggleTheme };
+  return { theme, setTheme, toggleTheme };
 }
