@@ -3,7 +3,7 @@ import uuid
 
 from sqlalchemy import Integer, String, bindparam, text
 
-from core import client_message
+from .results import NO_DOCUMENTS, NO_MATCHES, empty, error, ok
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,14 @@ FILTER_SQL = text(
     bindparam("limit", type_=Integer()),
 )
 
+COUNT_DOCUMENTS_SQL = text(
+    """
+    SELECT count(*)
+    FROM documents
+    WHERE user_id = CAST(:user_id AS UUID);
+    """
+)
+
 
 async def execute_metadata_filter(
     filename_contains: str | None = None,
@@ -81,55 +89,85 @@ async def execute_metadata_filter(
     user_id=None,
     limit: int | None = 100,
     **kwargs,
-) -> list:
-    if not db_session:
-        return [{"error": "Database session missing. Cannot query metadata."}]
+) -> dict:
+    if db_session is None:
+        return error("metadata_filter", message="The document list could not be retrieved.")
+
+    if user_id is None:
+        return error("metadata_filter", message="The document list could not be retrieved.")
 
     if status is not None and status not in VALID_STATUSES:
-        return [{"error": f"'{status}' is not a valid status."}]
+        return error("metadata_filter", message=f"'{status}' is not a valid document status.")
 
     try:
         limit = max(1, min(int(limit or 100), 100))
     except (ValueError, TypeError):
-        return [{"error": "Limit must be an integer between 1 and 100."}]
+        return error("metadata_filter", message="Limit must be an integer between 1 and 100.")
 
-    try:
-        result = await db_session.execute(
-            FILTER_SQL,
-            {
-                "user_id": str(user_id),
-                "filename": filename_contains,
-                "file_type": file_type.lstrip(".").lower() if file_type else None,
-                "status": status,
-                "limit": limit,
-            },
-        )
+    # Database failures are intentionally not caught here. The tool executor
+    # owns the request session and rolls it back once, centrally, so a failed
+    # transaction is never left open and a failure can never look like an
+    # empty result.
+    result = await db_session.execute(
+        FILTER_SQL,
+        {
+            "user_id": str(user_id),
+            "filename": filename_contains,
+            "file_type": file_type.lstrip(".").lower() if file_type else None,
+            "status": status,
+            "limit": limit,
+        },
+    )
 
-        rows = result.mappings().all()
-        if not rows:
-            return [{"note": "No documents matched the given filters."}]
+    rows = result.mappings().all()
 
-        documents = []
-        for row in rows:
-            try:
-                uuid.UUID(row["document_id"])
-            except (ValueError, TypeError):
-                continue
-            documents.append(
-                {
-                    "document_id": row["document_id"],
-                    "filename": row["filename"],
-                    "file_type": row["file_type"],
-                    "status": row["status"],
-                    "chunk_count": row["chunk_count"],
-                    **(
-                        {"error_message": row["error_message"]} if row["status"] == "FAILED" else {}
-                    ),
-                }
+    if not rows:
+        # Distinguish "this account has no documents at all" from "documents
+        # exist but none match the supplied filters". The count is scoped to
+        # the same user, so it cannot reveal another account's data.
+        total = (await db_session.execute(COUNT_DOCUMENTS_SQL, {"user_id": str(user_id)})).scalar_one()
+
+        if total == 0:
+            return empty(
+                "metadata_filter",
+                reason=NO_DOCUMENTS,
+                message="The user has not uploaded any documents yet.",
             )
 
-        return documents or [{"note": "No documents matched the given filters."}]
+        return empty(
+            "metadata_filter",
+            reason=NO_MATCHES,
+            message="Documents exist, but none match the supplied filters.",
+        )
 
-    except Exception as e:
-        logger.exception("Metadata filter failed")
-        return [{"error": f"Metadata filter failed: {client_message(e)}"}]
+    documents = []
+    for row in rows:
+        try:
+            uuid.UUID(row["document_id"])
+        except (ValueError, TypeError):
+            continue
+        documents.append(
+            {
+                "document_id": row["document_id"],
+                "filename": row["filename"],
+                "file_type": row["file_type"],
+                "status": row["status"],
+                "chunk_count": row["chunk_count"],
+                **(
+                    {"error_message": row["error_message"]} if row["status"] == "FAILED" else {}
+                ),
+            }
+        )
+
+    if not documents:
+        return empty(
+            "metadata_filter",
+            reason=NO_MATCHES,
+            message="Documents exist, but none match the supplied filters.",
+        )
+
+    return ok(
+        "metadata_filter",
+        summary=f"Found {len(documents)} document(s).",
+        data=documents,
+    )

@@ -3,7 +3,10 @@ import logging
 
 from tavily import TavilyClient
 
-from core import client_message, settings
+from core import settings
+
+from .results import NO_RESULTS, empty, error, ok
+from .sources import valid_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -42,15 +45,16 @@ async def execute_web_search(query: str, **kwargs) -> dict:
     Accepts **kwargs to safely ingest unneeded parameters like db_session.
     """
     if not query or not query.strip():
-        return {"error": "Search query was empty."}
+        return error("web_search", message="The search query was empty.")
 
     if not tavily_client:
-        return {
-            "error": (
-                "The 'web_search' tool is unavailable: TAVILY_API_KEY is not set. "
+        return error(
+            "web_search",
+            message=(
+                "Web search is not configured on this server. "
                 "Answer from the knowledge base instead."
-            )
-        }
+            ),
+        )
 
     try:
         response = await asyncio.to_thread(
@@ -59,23 +63,48 @@ async def execute_web_search(query: str, **kwargs) -> dict:
             search_depth="basic",
             max_results=MAX_RESULTS,
         )
-
-        results = []
-        for item in response.get("results", []):
-            content = (item.get("content") or "")[:MAX_CONTENT_CHARS]
-            results.append(
-                {
-                    "title": item.get("title"),
-                    "url": item.get("url"),
-                    "content": content,
-                }
-            )
-
-        if not results:
-            return {"query": query, "results": [], "note": "No results found."}
-
-        return {"query": query, "results": results}
-
     except Exception as e:
+        # This is an external-provider failure, not a database transaction.
+        # Return a safe error envelope so the model can explain the limitation
+        # without exposing provider internals.
         logger.exception("Web search failed")
-        return {"error": f"Failed to execute web search: {client_message(e)}"}
+        return error(
+            "web_search",
+            message="The web search could not be completed. Please try again.",
+        )
+
+    results = []
+    for item in response.get("results", []):
+        if not isinstance(item, dict):
+            continue
+
+        url = valid_http_url(item.get("url"))
+        if url is None:
+            # Never cite a non-HTTP(S) or malformed URL.
+            continue
+
+        title = item.get("title")
+        raw_content = item.get("content")
+        content = raw_content[:MAX_CONTENT_CHARS] if isinstance(raw_content, str) else ""
+        results.append(
+            {
+                "title": title.strip() if isinstance(title, str) and title.strip() else url,
+                "url": url,
+                "content": content,
+            }
+        )
+
+    if not results:
+        return empty(
+            "web_search",
+            reason=NO_RESULTS,
+            message="No usable web results were found for this query.",
+            query=query,
+        )
+
+    return ok(
+        "web_search",
+        summary=f"Found {len(results)} web result(s).",
+        data=results,
+        query=query,
+    )

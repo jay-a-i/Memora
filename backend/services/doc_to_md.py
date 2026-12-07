@@ -71,7 +71,17 @@ def _doc_to_md(
 
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
+        _remove_partial_output(output_md)
         return None
+
+
+def _remove_partial_output(path: str) -> None:
+    """Best-effort cleanup so a failed conversion leaves no partial file."""
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        logger.warning("Could not remove partial conversion output %s", path, exc_info=True)
 
 
 def _docx_to_md(
@@ -120,6 +130,7 @@ def _docx_to_md(
 
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
+        _remove_partial_output(output_md)
         return None
 
 

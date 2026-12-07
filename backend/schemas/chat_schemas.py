@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,16 +21,21 @@ class ChatMessageInputSchema(BaseModel):
 class ChatSourceSchema(BaseModel):
     """One retrieval source attached to an assistant answer.
 
-    Mirrors the `sources` payload the agent emits for hybrid_search results, so
-    the same shape can be streamed live and replayed from storage.
+    The same shape is streamed live and replayed from storage. `kind` defaults
+    to ``document`` so rows written before web sources existed remain readable.
+    Internal sources use document/chunk identity; web sources use their real
+    URL.
     """
 
+    kind: Literal["document", "web"] = "document"
     label: str
     filename: str | None = None
     document_id: str | None = None
     chunk: int | None = None
     score: float | None = None
     snippet: str | None = None
+    title: str | None = None
+    url: str | None = None
 
 
 class ChatMessageSchema(BaseModel):

@@ -2,8 +2,9 @@ import logging
 
 from sqlalchemy import text
 
-from core import client_message
 from services import embed_query
+
+from .results import NO_MATCHES, empty, error, ok
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ HYBRID_SEARCH_SQL = text(
         FROM document_chunks c
         JOIN documents d ON d.id = c.document_id
         WHERE c.fts_content @@ websearch_to_tsquery('english', :query)
-            AND d.user_id = CAST(:user_id AS UUID)  
+            AND d.user_id = CAST(:user_id AS UUID)
         ORDER BY ts_rank_cd(c.fts_content, websearch_to_tsquery('english', :query)) DESC
         LIMIT :candidates
     )
@@ -84,54 +85,55 @@ async def execute_hybrid_search(
     db_session=None,
     user_id=None,
     **kwargs,
-) -> list:
+) -> dict:
     if db_session is None:
-        return [{"error": "Database session missing. Cannot perform search."}]
+        return error("hybrid_search", message="The document search could not be completed.")
 
     if user_id is None:
-        return [{"error": "User context missing. Cannot perform search."}]
+        return error("hybrid_search", message="The document search could not be completed.")
 
     if not query or not query.strip():
-        return [{"error": "Search query was empty."}]
+        return error("hybrid_search", message="The search query was empty.")
 
-    try:
-        query_vector = await embed_query(query)
+    # Database and embedding failures propagate to the tool executor, which
+    # rolls the request session back once and reports a real failure. Catching
+    # them here would leave a failed transaction open and make the failure look
+    # like a legitimate empty search.
+    query_vector = await embed_query(query)
 
-        result = await db_session.execute(
-            HYBRID_SEARCH_SQL,
-            {
-                "vector": str(query_vector),
-                "query": query,
-                "user_id": str(user_id),
-                "candidates": CANDIDATES,
-                "top_k": TOP_K,
-            },
+    result = await db_session.execute(
+        HYBRID_SEARCH_SQL,
+        {
+            "vector": str(query_vector),
+            "query": query,
+            "user_id": str(user_id),
+            "candidates": CANDIDATES,
+            "top_k": TOP_K,
+        },
+    )
+
+    rows = result.mappings().all()
+
+    if not rows:
+        return empty(
+            "hybrid_search",
+            reason=NO_MATCHES,
+            message="No documents in the knowledge base matched this query.",
         )
 
-        rows = result.mappings().all()
+    data = [
+        {
+            "source": row["source"],
+            "document_id": str(row["document_id"]),
+            "chunk_index": row["chunk_index"],
+            "content": row["content"],
+            "relevance_score": round(float(row["rrf_score"]), 4),
+        }
+        for row in rows
+    ]
 
-        if not rows:
-            return [
-                {
-                    "note": (
-                        "No documents in the knowledge base matched this query. "
-                        "Tell the user the knowledge base has no relevant "
-                        "information rather than answering from memory."
-                    )
-                }
-            ]
-
-        return [
-            {
-                "source": row["source"],
-                "document_id": str(row["document_id"]),
-                "chunk_index": row["chunk_index"],
-                "content": row["content"],
-                "relevance_score": round(float(row["rrf_score"]), 4),
-            }
-            for row in rows
-        ]
-
-    except Exception as e:
-        logger.exception("Hybrid search failed")
-        return [{"error": f"Hybrid search failed: {client_message(e)}"}]
+    return ok(
+        "hybrid_search",
+        summary=f"Found {len(data)} relevant excerpt(s).",
+        data=data,
+    )

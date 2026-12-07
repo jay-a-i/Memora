@@ -294,7 +294,63 @@ export function IconMail({ className, strokeWidth = 1.6 }: IconProps) {
 export function IconEdit({ className, strokeWidth = 1.6 }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
-      <path d="M3 17.25V21h3.75A1.75 1.75 0 0 0 8.5 19.25V18h-1.25A1.75 1.75 0 0 0 5.5 16.25v-1.25A1.75 1.75 0 0 0 3.75 13.25H2.5v-1.25C2.5 10.75 4.75 8.5 7.25 8.5h1.25c.97 0 1.75.79 1.75 1.75v1.25c0 .97.79 1.75 1.75 1.75h1.25c.97 0 1.75-.79 1.75-1.75V5.5c0-.97-.79-1.75-1.75-1.75H7.25c-.97 0-1.75.79-1.75 1.75v1.25c0 .97-.79 1.75-1.75 1.75H2.5v1.25c0 .97-.79 1.75-1.75 1.75v1.25c0 .97-.79 1.75-1.75 1.75S1 17.25 1 17.25h2.25c0 .97.79 1.75 1.75 1.75zM19.75 12.5c0-.69-.56-1.25-1.25-1.25h-1.25v-1.25c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25v1.25c0 .69.56 1.25 1.25 1.25h1.25c.69 0 1.25-.56 1.25-1.25v-1.25c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69.56 1.25 1.25 1.25h1.25c.69 0 1.25-.56 1.25-1.25v-1.25c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69.56 1.25 1.25 1.25h1.25c.69 0 1.25-.56 1.25-1.25v-1.25c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25v-1.25c0-.69.56-1.25 1.25-1.25h1.25c.69 0 1.25-.56 1.25-1.25V9c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25v-1.25c0-.69.56-1.25 1.25-1.25h1.25c.69 0 1.25-.56 1.25-1.25v-1.25c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25V7c0-.69.56-1.25 1.25-1.25h1.25c.69 0 1.25-.56 1.25-1.25V4c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25V4c0-.69-.56-1.25-1.25-1.25H4c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25V4c0-.69-.56-1.25-1.25-1.25H2.5c-.69 0-1.25.56-1.25 1.25v12c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25V2c0-.69.56-1.25 1.25-1.25h1.25c.69 0 1.25-.56 1.25-1.25V4c0-.69-.56-1.25-1.25-1.25h-1.25c-.69 0-1.25.56-1.25 1.25v1.25c0 .69-.56 1.25-1.25 1.25h-1.25c-.69 0-1.25-.56-1.25-1.25V4c0-.69-.56-1.25-1.25-1.25H2.5c-.69 0-1.25.56-1.25 1.25v16c0 .69-.56 1.25-1.25 1.25H1c-.69 0-1.25-.56-1.25-1.25z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 20h9" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+      <path
+        d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Three dots: the conversation overflow menu. */
+export function IconEllipsis({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <circle cx="5" cy="12" r="1.2" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Globe: an external web source. */
+export function IconGlobe({ className, strokeWidth = 1.6 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth={strokeWidth} />
+      <path
+        d="M3.5 12h17M12 3.5c2.2 2.3 3.3 5.2 3.3 8.5S14.2 18.2 12 20.5c-2.2-2.3-3.3-5.2-3.3-8.5S9.8 5.8 12 3.5Z"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Arrow leaving a box: open an external page. */
+export function IconExternalLink({ className, strokeWidth = 1.6 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={base(className ?? 'h-4 w-4')}>
+      <path
+        d="M14 4h6v6M20 4l-9 9"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M19 14v5a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V7a1.5 1.5 0 0 1 1.5-1.5H10"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

@@ -13,15 +13,23 @@ export interface ChatMessage {
   /** The logical turn this message belongs to, when known. */
   turnId?: string;
   sources?: RetrievalSource[];
+  /** Tool calls made while producing this assistant message. */
+  toolActivity?: ToolActivity[];
   /** True while tokens are still arriving for this message. */
   streaming?: boolean;
   /** Set when this turn ended in a failure, enabling retry. */
   failed?: boolean;
 }
 
+export type ToolActivityState = 'running' | 'done' | 'failed' | 'stopped';
+
 export interface ToolActivity {
+  /** Stable per-call identity, so repeated calls to one tool stay distinct. */
+  id: string;
   name: string;
+  /** Human-readable running label supplied by the backend. */
   status: string;
+  state: ToolActivityState;
 }
 
 /**
@@ -55,10 +63,6 @@ export interface UseChatResult {
   sending: boolean;
   /** True while a session is being created or a turn is being prepared. */
   preparing: boolean;
-  /** Populated while any tool is running. */
-  activeTools: ToolActivity[];
-  /** Tools that already finished this turn, collapsed into a summary. */
-  completedTools: ToolActivity[];
   error: ApiError | null;
   /** True when the last turn was stopped before it finished. */
   interrupted: boolean;
@@ -156,10 +160,13 @@ function findUnfinishedTurn(messages: ChatMessageDto[]): ChatMessageDto | null {
 
 /** Stable identity for a retrieved source, used to merge repeated events. */
 function sourceKey(source: RetrievalSource): string {
-  if (source.document_id) {
-    return `${source.document_id}:${source.chunk ?? ''}`;
+  if (source.kind === 'web' || source.url) {
+    return `web:${source.url ?? source.label}`;
   }
-  return `${source.label}:${source.chunk ?? ''}`;
+  if (source.document_id) {
+    return `document:${source.document_id}:${source.chunk ?? ''}`;
+  }
+  return `document:${source.label}:${source.chunk ?? ''}`;
 }
 
 /**
@@ -204,8 +211,6 @@ export function useChat({
   const [historyError, setHistoryError] = useState<ApiError | null>(null);
   const [sending, setSending] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const [activeTools, setActiveTools] = useState<ToolActivity[]>([]);
-  const [completedTools, setCompletedTools] = useState<ToolActivity[]>([]);
   const [error, setError] = useState<ApiError | null>(null);
   const [interrupted, setInterrupted] = useState(false);
   const [hasPartialAnswer, setHasPartialAnswer] = useState(false);
@@ -375,8 +380,6 @@ export function useChat({
     abortRef.current = null;
     sendingRef.current = false;
     setSending(false);
-    setActiveTools([]);
-    setCompletedTools([]);
     setError(null);
     setInterrupted(false);
     setHasPartialAnswer(false);
@@ -413,8 +416,6 @@ export function useChat({
       setError(null);
       setInterrupted(false);
       setHasPartialAnswer(false);
-      setActiveTools([]);
-      setCompletedTools([]);
       streamedTextRef.current = '';
 
       // Replace any earlier attempt for this turn with one fresh placeholder.
@@ -465,6 +466,28 @@ export function useChat({
         );
       };
 
+      /** Updates only the tool list attached to this assistant message. */
+      const updateToolActivity = (
+        updater: (activities: ToolActivity[]) => ToolActivity[],
+      ) => {
+        if (!isCurrent()) return;
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? { ...message, toolActivity: updater(message.toolActivity ?? []) }
+              : message,
+          ),
+        );
+      };
+
+      const markRunningTools = (state: ToolActivityState) => {
+        updateToolActivity((activities) =>
+          activities.map((activity) =>
+            activity.state === 'running' ? { ...activity, state } : activity,
+          ),
+        );
+      };
+
       const appendSources = (incoming: RetrievalSource[]) => {
         if (!isCurrent()) return;
         setMessages((current) =>
@@ -494,33 +517,65 @@ export function useChat({
                 appendToStream(event.content);
                 break;
 
-              case 'tool_start':
+              case 'tool_start': {
                 // The backend discards text emitted before a tool call
                 // (chat.py resets current_parts on tool_start) and keeps only
                 // the final segment. Mirror that here so what is on screen
                 // matches what gets persisted and re-read on reload.
                 resetStreamText();
-                setActiveTools((current) => [
-                  ...current.filter((tool) => tool.name !== event.name),
-                  { name: event.name, status: event.status },
+                const callId =
+                  event.call_id ??
+                  `${event.name}-${Date.now().toString(36)}-${Math.random()
+                    .toString(36)
+                    .slice(2, 8)}`;
+                updateToolActivity((activities) => [
+                  ...activities.filter((activity) => activity.id !== callId),
+                  {
+                    id: callId,
+                    name: event.name,
+                    status: event.label ?? event.status,
+                    state: 'running',
+                  },
                 ]);
                 break;
+              }
 
-              case 'tool_end':
+              case 'tool_end': {
                 // chat.py resets its accumulated parts on tool_end as well.
                 resetStreamText();
-                setActiveTools((current) => {
-                  const finished = current.find((tool) => tool.name === event.name);
-                  if (finished) {
-                    setCompletedTools((done) =>
-                      done.some((tool) => tool.name === event.name)
-                        ? done
-                        : [...done, finished],
-                    );
-                  }
-                  return current.filter((tool) => tool.name !== event.name);
+                const endState: ToolActivityState =
+                  event.status === 'error' ? 'failed' : 'done';
+                updateToolActivity((activities) => {
+                  let matched = false;
+                  const next = activities.map((activity) => {
+                    if (activity.state !== 'running') return activity;
+                    const isMatch = event.call_id
+                      ? activity.id === event.call_id
+                      : activity.name === event.name;
+                    if (!isMatch) return activity;
+                    matched = true;
+                    return { ...activity, state: endState };
+                  });
+
+                  if (matched) return next;
+
+                  // Older backends did not send call_id. Fall back to the
+                  // newest running call with the same tool name.
+                  const fallbackIndex = [...next]
+                    .map((activity, index) => ({ activity, index }))
+                    .reverse()
+                    .find(
+                      ({ activity }) =>
+                        activity.state === 'running' && activity.name === event.name,
+                    )?.index;
+
+                  if (fallbackIndex === undefined) return next;
+                  return next.map((activity, index) =>
+                    index === fallbackIndex ? { ...activity, state: endState } : activity,
+                  );
                 });
                 break;
+              }
 
               case 'sources':
                 appendSources(event.sources);
@@ -536,6 +591,7 @@ export function useChat({
                 // started; the partial answer stays on screen and the turn
                 // remains resumable with the same turn_id.
                 sawError = true;
+                markRunningTools('failed');
                 patchStream({ streaming: false, failed: true });
                 setError(new ApiError(event.message, 500));
                 break;
@@ -554,6 +610,7 @@ export function useChat({
         } else if (!sawError) {
           // The connection ended without the backend's done frame, so the
           // stored answer may be incomplete. Keep the turn resumable.
+          markRunningTools('stopped');
           patchStream({ streaming: false, failed: true });
           setInterrupted(true);
           setHasPartialAnswer(streamedTextRef.current.trim().length > 0);
@@ -571,11 +628,13 @@ export function useChat({
         if (controller.signal.aborted) {
           // A user-initiated stop is not a failure; keep the partial answer
           // and leave the turn pending so it can be resumed.
+          markRunningTools('stopped');
           patchStream({ streaming: false });
           setInterrupted(true);
           setHasPartialAnswer(streamedTextRef.current.trim().length > 0);
         } else {
           const apiError = toApiError(cause, 'The response stream was interrupted.');
+          markRunningTools('failed');
           patchStream({ streaming: false, failed: true });
           setError(apiError);
 
@@ -628,7 +687,6 @@ export function useChat({
           abortRef.current = null;
           sendingRef.current = false;
           setSending(false);
-          setActiveTools([]);
           onTurnCompleteRef.current?.();
         }
       }
@@ -843,8 +901,6 @@ export function useChat({
     historyError,
     sending,
     preparing,
-    activeTools,
-    completedTools,
     error,
     interrupted,
     hasPartialAnswer,

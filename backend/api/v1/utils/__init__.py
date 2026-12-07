@@ -8,6 +8,7 @@ from .for_auth_api import (
 )
 from .for_chat_api import (
     _checkpoint_answer_for_turn,
+    _checkpoint_sources_for_turn,
     _content_as_text,
     _merge_sources,
     _source_key,
@@ -24,6 +25,7 @@ from .for_docs_api import (
 
 __all__ = [
     "_checkpoint_answer_for_turn",
+    "_checkpoint_sources_for_turn",
     "_content_as_text",
     "_discard_partial_upload",
     "_hasher",

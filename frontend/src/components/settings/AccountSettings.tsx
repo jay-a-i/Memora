@@ -23,7 +23,7 @@ function describeError(cause: unknown, fallback: string): string {
 }
 
 export function AccountSettings() {
-  const { user, logoutAll, deleteAccount, resendVerification } = useAuth();
+  const { user, authError, logoutAll, deleteAccount, resendVerification } = useAuth();
 
   const [view, setView] = useState<View>('overview');
   const [pending, setPending] = useState(false);
@@ -86,6 +86,15 @@ export function AccountSettings() {
 
   return (
     <div className="space-y-6">
+      {authError && (
+        <p
+          role="status"
+          className="rounded-lg border border-line bg-surface-raised px-3 py-2 text-[11px] leading-relaxed text-ink-soft"
+        >
+          {authError}
+        </p>
+      )}
+
       {/* Email + verification status */}
       <section>
         <h3 className="text-sm font-semibold text-ink">Account</h3>

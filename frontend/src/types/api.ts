@@ -140,24 +140,37 @@ export interface HealthDto {
  */
 export type StreamEvent =
   | { type: 'chunk'; content: string }
-  | { type: 'tool_start'; name: string; status: string }
-  | { type: 'tool_end'; name: string }
+  | {
+      type: 'tool_start';
+      name: string;
+      status: string;
+      call_id?: string;
+      label?: string;
+    }
+  | { type: 'tool_end'; name: string; call_id?: string; status?: string }
   | { type: 'done'; session_id: string }
   | { type: 'error'; message: string }
   | { type: 'sources'; sources: RetrievalSource[] };
 
+/** Internal document retrieval or an external web page. */
+export type SourceKind = 'document' | 'web';
+
 /**
- * A retrieval source from a hybrid_search result.
+ * A retrieval source attached to an assistant answer.
  *
- * The backend emits `label`, `filename`, `document_id`, `chunk`, `score` and
- * `snippet`. Only `label` is required so a partial payload still renders;
- * nothing is filled in client-side when a field is absent.
+ * Internal sources carry document/chunk identity; web sources carry the real
+ * page title and URL. `kind` defaults to `document` for rows written before
+ * web sources existed. Only `label` is required so a partial payload still
+ * renders; nothing is filled in client-side when a field is absent.
  */
 export interface RetrievalSource {
+  kind?: SourceKind;
   label: string;
   filename?: string;
   document_id?: string;
   chunk?: number | string;
   score?: number;
   snippet?: string;
+  title?: string;
+  url?: string;
 }

@@ -98,7 +98,13 @@ def test_unsafe_post_without_origin_and_sec_fetch_site_none_allowed():
 
 
 def test_unsafe_post_without_origin_and_without_sec_fetch_site_allowed():
-    """POST with neither header is allowed for server-to-server clients."""
+    """POST with neither header is allowed for non-browser clients.
+
+    Modern browsers send Origin on unsafe cross-site requests, so a request
+    with neither header cannot be a browser-driven CSRF request. Requiring a
+    header here would break curl and server-to-server clients without adding
+    protection.
+    """
     app = FastAPI()
     app.add_middleware(TrustedOriginMiddleware)
 
@@ -109,6 +115,45 @@ def test_unsafe_post_without_origin_and_without_sec_fetch_site_allowed():
     client = TestClient(app)
     resp = client.post("/")  # No headers
     assert resp.status_code == 200
+
+
+def test_allowed_origin_with_contradictory_cross_site_fetch_site_is_rejected():
+    """An allowed Origin cannot legitimately be paired with cross-site."""
+    original = settings.CORS_ORIGINS
+    try:
+        settings.CORS_ORIGINS = ["http://localhost:3000"]
+        app = FastAPI()
+        app.add_middleware(TrustedOriginMiddleware)
+
+        @app.post("/")
+        def post_foo() -> dict[str, str]:
+            return {"created": "yes"}
+
+        client = TestClient(app)
+        resp = client.post(
+            "/",
+            headers={
+                "origin": "http://localhost:3000",
+                "sec-fetch-site": "cross-site",
+            },
+        )
+        assert resp.status_code == 403
+    finally:
+        settings.CORS_ORIGINS = original
+
+
+def test_same_site_fetch_site_is_rejected_without_an_allowed_origin():
+    """A sibling subdomain is not automatically trusted."""
+    app = FastAPI()
+    app.add_middleware(TrustedOriginMiddleware)
+
+    @app.post("/")
+    def post_foo() -> dict[str, str]:
+        return {"created": "yes"}
+
+    client = TestClient(app)
+    resp = client.post("/", headers={"sec-fetch-site": "same-site"})
+    assert resp.status_code == 403
 
 
 def test_unsafe_post_with_untrusted_sec_fetch_site_rejected():

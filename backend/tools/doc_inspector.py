@@ -3,7 +3,7 @@ import uuid
 
 from sqlalchemy import text
 
-from core import client_message
+from .results import NOT_FOUND, empty, error, ok
 
 logger = logging.getLogger(__name__)
 
@@ -61,50 +61,59 @@ async def execute_doc_inspector(
     db_session=None,
     user_id=None,
     **kwargs,
-) -> list:
-
+) -> dict:
     if db_session is None:
-        return [{"error": "Database session missing. Cannot inspect document."}]
+        return error("doc_inspector", message="The document could not be inspected.")
+
     if user_id is None:
-        return [{"error": "User context missing. Cannot inspect document."}]
+        return error("doc_inspector", message="The document could not be inspected.")
 
     try:
         doc_uuid = uuid.UUID(str(document_id))
     except (ValueError, AttributeError, TypeError):
-        return [{"error": f"'{document_id}' is not a valid document UUID."}]
+        return error("doc_inspector", message=f"'{document_id}' is not a valid document UUID.")
 
     try:
+        chunk_index = int(chunk_index)
         window_size = max(0, min(int(window_size), MAX_WINDOW))
-        result = await db_session.execute(
-            INSPECT_SQL,
-            {
-                "doc_id": str(doc_uuid),
-                "user_id": str(user_id),
-                "start_idx": max(0, int(chunk_index) - window_size),
-                "end_idx": int(chunk_index) + window_size,
-            },
+    except (ValueError, TypeError):
+        return error("doc_inspector", message="The chunk index and window size must be integers.")
+
+    # Database failures propagate to the tool executor, which owns rollback.
+    result = await db_session.execute(
+        INSPECT_SQL,
+        {
+            "doc_id": str(doc_uuid),
+            "user_id": str(user_id),
+            "start_idx": max(0, chunk_index - window_size),
+            "end_idx": chunk_index + window_size,
+        },
+    )
+
+    rows = result.mappings().all()
+
+    if not rows:
+        return empty(
+            "doc_inspector",
+            reason=NOT_FOUND,
+            message=(
+                f"No chunks were found for document {document_id} around index {chunk_index}. "
+                "The document may not exist, or the index may be out of range."
+            ),
         )
 
-        rows = result.mappings().all()
+    data = [
+        {
+            "document_id": str(doc_uuid),
+            "source": row["filename"],
+            "chunk_index": row["chunk_index"],
+            "content": row["content"],
+        }
+        for row in rows
+    ]
 
-        if not rows:
-            return [
-                {
-                    "warning": (
-                        f"No chunks found for document {document_id} around index {chunk_index}."
-                    )
-                }
-            ]
-
-        return [
-            {
-                "source": row["filename"],
-                "chunk_index": row["chunk_index"],
-                "content": row["content"],
-            }
-            for row in rows
-        ]
-
-    except Exception as e:
-        logger.exception("Document inspection failed")
-        return [{"error": f"Document inspection failed: {client_message(e)}"}]
+    return ok(
+        "doc_inspector",
+        summary=f"Retrieved {len(data)} excerpt(s) from the document.",
+        data=data,
+    )

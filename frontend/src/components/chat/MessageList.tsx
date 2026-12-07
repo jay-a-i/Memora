@@ -25,11 +25,6 @@ interface MessageListProps {
   messages: ChatMessage[];
   loading: boolean;
   hasSession: boolean;
-  /**
-   * Rendered immediately above the final message, so tool activity stays
-   * attached to the answer it belongs to instead of floating at the top.
-   */
-  activitySlot?: ReactNode;
   emptyAction?: ReactNode;
   /** True while the backend reports an older history page. */
   hasOlder: boolean;
@@ -46,7 +41,6 @@ export function MessageList({
   messages,
   loading,
   hasSession,
-  activitySlot,
   emptyAction,
   hasOlder,
   loadingOlder,
@@ -165,16 +159,12 @@ export function MessageList({
           {loading && messages.length === 0 ? (
             <MessageSkeleton />
           ) : (
-            messages.map((message, index) => (
-              <div key={message.id}>
-                {/* Activity belongs to the turn being produced, so it sits
-                    directly above the newest message rather than the top. */}
-                {activitySlot && index === messages.length - 1 && activitySlot}
-                <MessageItem
-                  message={message}
-                  animate={message.id.startsWith('local-')}
-                />
-              </div>
+            messages.map((message) => (
+              <MessageItem
+                key={message.id}
+                message={message}
+                animate={message.id.startsWith('local-')}
+              />
             ))
           )}
           <div ref={bottomRef} />

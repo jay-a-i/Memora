@@ -9,7 +9,10 @@ from sqlalchemy import delete, select
 from core import SafeError, client_message, log_and_client_message, settings
 from db import AsyncSessionLocal, Document, DocumentChunk
 from schemas import DocumentStatus
-from services import _doc_to_md, _docx_to_md, chunk_text, embed_documents
+
+from .chunking import chunk_text
+from .doc_to_md import _doc_to_md, _docx_to_md
+from .embedding import embed_documents
 
 logger = logging.getLogger(__name__)
 

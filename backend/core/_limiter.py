@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from core import settings
+from .config import settings
 
 logger = logging.getLogger(__name__)
 

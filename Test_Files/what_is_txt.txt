@@ -17,12 +17,3 @@ Common uses: Notes, README files, configuration, logs, source code snippets, dat
 Compared with .docx/.pdf: Those can contain formatting, images, and layout; a .txt file cannot—it’s just text.
 
 In short: a .txt file is the simplest kind of text document—just raw text in a file.
-
-
-
-
-
-
-
-[{"document_id": "216495c7-4513-4c95-83cf-3fa8cd83fb0a", "filename": "ATTENTION_IS_ALL_YOU_NEED.pdf", "file_type": "pdf", "status": "COMPLETED", "chunk_count": 51}, {"document_id": "488926bd-534d-4370-802b-2c3d7e5b2167", "filename": "Self-Evolving-Agent-Harness.pdf", "file_type": "pdf", "status": "COMPLETED", "chunk_count": 97}]
-

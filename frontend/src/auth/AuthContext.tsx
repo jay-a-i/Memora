@@ -197,14 +197,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const current = await getCurrentUser();
       if (!mounted.current) return;
       setUser(current);
+      setAuthError(null);
       setStatus('authenticated');
     } catch (cause) {
       if (!mounted.current) return;
+
       if (cause instanceof ApiError && cause.status === 401) {
         clearAccountScopedState();
         setUser(null);
+        setAuthError(null);
         setStatus('unauthenticated');
+        return;
       }
+
+      /*
+       * A network failure or a 5xx is not proof that the session ended. Keep
+       * the current user and authenticated state, but surface the failure so
+       * the application does not silently pretend the refresh succeeded. If
+       * there is no known user yet, show the retryable unavailable screen.
+       */
+      setAuthError(
+        cause instanceof ApiError
+          ? cause.message
+          : 'Could not refresh your account. The service may be temporarily unavailable.',
+      );
+      setStatus((current) => (current === 'authenticated' ? 'authenticated' : 'unavailable'));
     }
   }, []);
 

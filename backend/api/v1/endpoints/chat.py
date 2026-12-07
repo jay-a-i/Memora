@@ -16,7 +16,8 @@ from langgraph.errors import GraphRecursionError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent import AgentContext
+from agent.output_guard import ToolOutputStreamFilter, sanitize_tool_output
+from agent.state import AgentContext
 from api.v1.dependencies import (
     _claim_user_turn,
     _find_oldest_unfinished_user_turn,
@@ -27,6 +28,7 @@ from api.v1.dependencies import (
 )
 from api.v1.utils import (
     _checkpoint_answer_for_turn,
+    _checkpoint_sources_for_turn,
     _content_as_text,
     _merge_sources,
     _sse,
@@ -123,6 +125,10 @@ async def chat_stream(
 
         snapshot = await graph.aget_state(config)
         checkpoint_messages = list(snapshot.values.get("messages", []))
+        checkpoint_sources = _checkpoint_sources_for_turn(
+            checkpoint_messages,
+            payload.turn_id,
+        )
 
         last_checkpointed_user = next(
             (
@@ -166,6 +172,7 @@ async def chat_stream(
         graph_input = None
         resume_existing_run = False
         replay_answer: str | None = None
+        replay_sources: list[dict] = []
 
         if existing_user is not None:
             # Reusing a turn ID with different content is invalid.
@@ -178,6 +185,7 @@ async def chat_stream(
             if existing_assistant is not None:
                 # The turn completed previously. Replay the saved answer.
                 replay_answer = existing_assistant.content
+                replay_sources = existing_assistant.sources or []
 
             elif snapshot.next:
                 # There is unfinished graph work. Resume only if it belongs
@@ -202,14 +210,17 @@ async def chat_stream(
                 )
 
                 if recovered_answer is not None:
+                    recovered_answer = sanitize_tool_output(recovered_answer)
                     await _store_assistant_turn(
                         db_session,
                         session_uuid,
                         payload.turn_id,
                         recovered_answer,
+                        sources=checkpoint_sources,
                     )
                     await db_session.commit()
                     replay_answer = recovered_answer
+                    replay_sources = checkpoint_sources
 
                 elif not any(
                     isinstance(message, HumanMessage) and message.id == payload.turn_id
@@ -318,26 +329,30 @@ async def chat_stream(
 
         async def sse_generator() -> AsyncGenerator[str, None]:
             current_parts: list[str] = []
-            collected_sources: list[dict] = []
+            collected_sources: list[dict] = (
+                list(checkpoint_sources) if resume_existing_run else []
+            )
+            output_filter = ToolOutputStreamFilter()
 
             try:
                 if replay_answer is not None:
                     # Replayed answers carry the sources saved with them, so a
                     # retry of a completed turn shows the same citations as the
                     # original response.
-                    if existing_assistant is not None and existing_assistant.sources:
+                    if replay_sources:
                         yield _sse(
                             {
                                 "type": "sources",
-                                "sources": existing_assistant.sources,
+                                "sources": replay_sources,
                             }
                         )
 
-                    if replay_answer:
+                    replay_text = sanitize_tool_output(replay_answer)
+                    if replay_text:
                         yield _sse(
                             {
                                 "type": "chunk",
-                                "content": replay_answer,
+                                "content": replay_text,
                             }
                         )
 
@@ -349,6 +364,12 @@ async def chat_stream(
                     )
                     yield "data: [DONE]\n\n"
                     return
+
+                if resume_existing_run and collected_sources:
+                    # The graph resumes after the tool call, so it will not
+                    # re-emit the sources from the earlier attempt. Replay the
+                    # checkpointed citations before the new tokens arrive.
+                    yield _sse({"type": "sources", "sources": collected_sources})
 
                 stream_input = None if resume_existing_run else graph_input
 
@@ -366,11 +387,14 @@ async def chat_stream(
                                 continue
                             event_type = item.get("type")
 
-                            if event_type == "tool_start":
+                            if event_type in {"tool_start", "tool_end"}:
+                                # The final answer is the segment after the
+                                # last tool boundary. Discard any buffered
+                                # pre-tool text and its filter state together.
                                 current_parts = []
-
-                            if event_type == "tool_end":
-                                current_parts = []
+                                output_filter.reset()
+                                yield _sse(item)
+                                continue
 
                             if event_type == "sources":
                                 # Accumulate across searches in one turn; emit
@@ -383,9 +407,6 @@ async def chat_stream(
                                 yield _sse({**item, "sources": merged})
                                 continue
 
-                            if event_type in {"tool_start", "tool_end"}:
-                                yield _sse(item)
-
                             continue
 
                         if mode != "messages":
@@ -393,18 +414,26 @@ async def chat_stream(
 
                         chunk = item[0] if isinstance(item, tuple) else item
                         content = getattr(chunk, "content", None)
-                        if isinstance(content, str) and content:
-                            current_parts.append(content)
-                            yield _sse({"type": "chunk", "content": content})
-                        elif isinstance(content, list) and content:
+                        text = ""
+                        if isinstance(content, str):
+                            text = content
+                        elif isinstance(content, list):
                             text = "".join(
                                 part.get("text", "") for part in content if isinstance(part, dict)
                             )
-                            if text:
-                                current_parts.append(text)
-                                yield _sse({"type": "chunk", "content": text})
 
-                    answer = "".join(current_parts)
+                        if text:
+                            filtered = output_filter.feed(text)
+                            if filtered:
+                                current_parts.append(filtered)
+                                yield _sse({"type": "chunk", "content": filtered})
+
+                    tail = output_filter.flush()
+                    if tail:
+                        current_parts.append(tail)
+                        yield _sse({"type": "chunk", "content": tail})
+
+                    answer = sanitize_tool_output("".join(current_parts))
 
                     if not answer.strip():
                         await db_session.rollback()

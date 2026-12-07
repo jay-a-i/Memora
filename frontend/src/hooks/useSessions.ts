@@ -4,6 +4,7 @@ import {
   createSession as createSessionRequest,
   deleteSession as deleteSessionRequest,
   listSessions,
+  renameSession as renameSessionRequest,
 } from '../api/chat';
 import type { ChatSessionDto } from '../types/api';
 
@@ -44,6 +45,8 @@ export interface UseSessionsResult {
   createSession: (title?: string) => Promise<ChatSessionDto>;
   /** Resolves true only when the backend deleted the session. */
   removeSession: (id: string) => Promise<boolean>;
+  /** Optimistically renames a session, reverting if the request fails. */
+  renameSession: (id: string, title: string) => Promise<boolean>;
   restoreLastSession: () => string | null;
   rememberSession: (id: string | null) => void;
 }
@@ -56,6 +59,9 @@ export function useSessions(): UseSessionsResult {
 
   // Guards against a stale response overwriting a newer one.
   const requestId = useRef(0);
+  // Lets rename read the current list without re-creating the callback.
+  const sessionsRef = useRef<ChatSessionDto[]>([]);
+  sessionsRef.current = sessions;
 
   const refresh = useCallback(async () => {
     const id = ++requestId.current;
@@ -109,6 +115,50 @@ export function useSessions(): UseSessionsResult {
     [],
   );
 
+  const renameSession = useCallback(
+    async (id: string, title: string): Promise<boolean> => {
+      const trimmed = title.trim();
+      if (!trimmed) return false;
+
+      const previous = sessionsRef.current.find((session) => session.id === id);
+      if (!previous) return false;
+      if (previous.title === trimmed) return true;
+
+      // Invalidate any in-flight list refresh so its older title cannot
+      // overwrite the optimistic value.
+      requestId.current += 1;
+
+      // Optimistic update: the sidebar row and the active header both read
+      // from this list, so they change together.
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === id ? { ...session, title: trimmed } : session,
+        ),
+      );
+
+      try {
+        const updated = await renameSessionRequest(id, { title: trimmed });
+        setSessions((current) =>
+          current.map((session) => (session.id === id ? updated : session)),
+        );
+        // The backend also updates updated_at, so refresh the ordering.
+        void refresh();
+        return true;
+      } catch (cause) {
+        setSessions((current) =>
+          current.map((session) => (session.id === id ? previous : session)),
+        );
+        setError(
+          cause instanceof ApiError
+            ? cause
+            : new ApiError('Could not rename the conversation.', 0, true),
+        );
+        return false;
+      }
+    },
+    [refresh],
+  );
+
   const restoreLastSession = useCallback(() => readStoredSessionId(), []);
 
   const rememberSession = useCallback((id: string | null) => storeSessionId(id), []);
@@ -121,6 +171,7 @@ export function useSessions(): UseSessionsResult {
     refresh,
     createSession,
     removeSession,
+    renameSession,
     restoreLastSession,
     rememberSession,
   };

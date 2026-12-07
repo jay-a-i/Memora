@@ -9,6 +9,7 @@ interface SessionListProps {
   loading: boolean;
   onSelect: (id: string) => void;
   onDelete: (session: ChatSessionDto) => void;
+  onRename: (id: string, title: string) => Promise<boolean>;
   onNewChat: () => void;
 }
 
@@ -18,6 +19,7 @@ export function SessionList({
   loading,
   onSelect,
   onDelete,
+  onRename,
   onNewChat,
 }: SessionListProps) {
   if (loading) {
@@ -58,6 +60,7 @@ export function SessionList({
             active={session.id === activeId}
             onSelect={onSelect}
             onDelete={onDelete}
+            onRename={onRename}
           />
         </li>
       ))}

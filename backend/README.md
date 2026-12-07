@@ -81,35 +81,41 @@ I'm currently restructuring the project's architecture and folder layout is in t
 ## Security & Configuration
 
 - **Cookie‑only authentication** – the session is stored in the HttpOnly `memora_session` cookie; no token is exposed in JSON.
-- **Origin allow‑list & CSRF** – `TrustedOriginMiddleware` validates `Origin` (or `Sec‑Fetch‑Site`) against `CORS_ORIGINS` for unsafe methods; safe methods are allowed without a header.
-- **Cookie security** – `COOKIE_SECURE` controls the `Secure` attribute; default `False` for local dev.
+- **Origin allow‑list & CSRF** – `TrustedOriginMiddleware` validates `Origin` against `CORS_ORIGINS` for unsafe methods. When `Origin` is absent it falls back to `Sec‑Fetch‑Site`; `cross-site` and `same-site` are rejected. A request with neither header is allowed because modern browsers always send `Origin` on unsafe cross-site requests, so a headerless request is a non-browser client that cannot ride a victim's cookies. A contradictory allowed `Origin` plus `Sec‑Fetch‑Site: cross-site` is rejected.
+- **Cookie security** – `COOKIE_SECURE` controls the `Secure` attribute; default `False` for local development.
 - **Proxy trust** – `FORWARDED_ALLOW_IPS` defaults to `127.0.0.1` (never `*`) and is passed to Uvicorn/Docker.
 - **Rate‑limiting** – Redis storage (`wrap_exceptions=True`); outages raise `StorageError`/`RedisError` and are turned into 503 with `Retry‑After`.
-- **Session locks** – reference‑counted `SessionLock` registry; locks are released only after the last holder/waiter.
-- **Email verification & password reset** – dedicated endpoints with generic success messages; reset tokens are stripped from the URL.
+- **Session locks** – reference‑counted `SessionLock` registry; both `acquire()` and `async with` drop the reference when a waiter is cancelled, and the lock is removed only after the last holder/waiter releases.
+- **Email verification & password reset** – dedicated endpoints with generic success messages; reset tokens are single-use and stripped from the URL.
 - **Error handling** – 401 for expired sessions, 403 for wrong deletion password, 503 for Redis/storage errors, 429 for rate limit exceeded.
+
+## Tool results and sources
+
+- Every tool returns a JSON envelope with `status: "ok" | "empty" | "error"`. The model is instructed to interpret the envelope and never quote it.
+- `metadata_filter` distinguishes `no_documents` (the account has no uploads) from `no_matches` (documents exist but the filters matched none) and from a real query failure.
+- The tool executor owns failure handling: a database error is rolled back once, converted into an explicit error envelope, and never reported as an empty result.
+- Internal sources carry document id, chunk index, filename and a snippet. Web sources carry the real page title and an HTTP(S) URL. Sources are accumulated, deduplicated, persisted with the assistant message, replayed from history, and recovered from checkpointed tool messages when a turn is resumed.
+- `agent/output_guard.py` is an application-level backstop: a leading raw tool payload is held back and replaced with a natural-language summary, and completed answers are sanitized before persistence.
 
 ## Backend contract
 
 All public API details live in the frontend README (derived from Pydantic schemas). The backend enforces the contract described there.
 
-## Recent changes
-
-- Auth token delivery is now cookie‑only; `TokenResponse` removed from schemas.
-- Added `/auth/forgot-password` and `/auth/reset-password`.
-- Sources bar now appears during streaming and shows snippets.
-- Tool activity auto‑collapses after turn completion.
-- Auth context distinguishes `unavailable` from `unauthenticated`.
-- Origin middleware with fallback.
-- Redis outage → 503 via `StorageError`.
-- `FORWARDED_ALLOW_IPS` set to loopback.
-- Session lock registry fixes.
-- DOCX conversion ordered via `iter_inner_content()`.
-- Schema parity and partial unique indexes for auth_tokens.
-- Tests added for auth, middleware, rate limit, session locks, DOCX, RAG isolation.
-- Front‑end: token stripped from verify/reset URLs; sources/tool UI behavior fixed.
-- Repository cleanup: `.tsbuildinfo` files untracked, placeholders for test credentials.
-
 ## Validation
 
-All tests pass after fixing `conftest.py` and `support.py`. Use `ruff check . && ruff format --check . && pytest && npm run typecheck && npm run build` for final validation.
+Run the backend suite from the backend directory:
+
+```bash
+cd backend
+pytest -q
+```
+
+Run the frontend checks from the frontend directory:
+
+```bash
+cd frontend
+npm run typecheck
+npm run build
+```
+
+Ruff is not part of this project and must not be reintroduced. Import order is maintained manually because automatic sorting previously caused circular-import problems in this backend.

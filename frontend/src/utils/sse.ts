@@ -54,10 +54,17 @@ function parseEvent(data: string): StreamEvent | null {
         type: 'tool_start',
         name: typeof event.name === 'string' ? event.name : 'tool',
         status: typeof event.status === 'string' ? event.status : '',
+        ...(typeof event.call_id === 'string' ? { call_id: event.call_id } : {}),
+        ...(typeof event.label === 'string' ? { label: event.label } : {}),
       };
 
     case 'tool_end':
-      return { type: 'tool_end', name: typeof event.name === 'string' ? event.name : 'tool' };
+      return {
+        type: 'tool_end',
+        name: typeof event.name === 'string' ? event.name : 'tool',
+        ...(typeof event.call_id === 'string' ? { call_id: event.call_id } : {}),
+        ...(typeof event.status === 'string' ? { status: event.status } : {}),
+      };
 
     case 'done':
       return {
@@ -72,9 +79,9 @@ function parseEvent(data: string): StreamEvent | null {
       };
 
     case 'sources': {
-      // Emitted by tool_executor when hybrid_search returns real chunks. Each
-      // entry keeps every field the backend sends; entries without a usable
-      // label are dropped rather than shown as blank rows.
+      // Emitted by tool_executor for internal document retrieval and web
+      // search. Each entry keeps every field the backend sends; entries
+      // without a usable label are dropped rather than shown as blank rows.
       const raw = event.sources;
       if (!Array.isArray(raw)) return null;
 
@@ -82,15 +89,21 @@ function parseEvent(data: string): StreamEvent | null {
         .map((entry): RetrievalSource | null => {
           if (typeof entry !== 'object' || entry === null) return null;
           const item = entry as Record<string, unknown>;
+          const kind = item.kind === 'web' ? 'web' : 'document';
           const label =
             typeof item.label === 'string'
               ? item.label
-              : typeof item.filename === 'string'
-                ? item.filename
-                : '';
+              : typeof item.title === 'string'
+                ? item.title
+                : typeof item.filename === 'string'
+                  ? item.filename
+                  : typeof item.url === 'string'
+                    ? item.url
+                    : '';
           if (!label) return null;
 
           return {
+            kind,
             label,
             ...(typeof item.filename === 'string' ? { filename: item.filename } : {}),
             ...(typeof item.document_id === 'string'
@@ -101,6 +114,8 @@ function parseEvent(data: string): StreamEvent | null {
               : {}),
             ...(typeof item.score === 'number' ? { score: item.score } : {}),
             ...(typeof item.snippet === 'string' ? { snippet: item.snippet } : {}),
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(typeof item.url === 'string' ? { url: item.url } : {}),
           };
         })
         .filter((s): s is RetrievalSource => s !== null);
@@ -201,6 +216,7 @@ export async function streamChat({ request, signal, onEvent }: StreamChatOptions
   // stream: true keeps multi-byte characters intact across chunk boundaries.
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  let sawSentinel = false;
 
   try {
     for (;;) {
@@ -213,21 +229,38 @@ export async function streamChat({ request, signal, onEvent }: StreamChatOptions
 
       for (const frame of frames) {
         const data = frameData(frame);
-        if (data === null || isDoneSentinel(data)) continue;
+        if (data === null) continue;
+
+        if (isDoneSentinel(data)) {
+          sawSentinel = true;
+          break;
+        }
 
         const event = parseEvent(data);
         if (event) onEvent(event);
       }
+
+      if (sawSentinel) break;
     }
 
     // Flush any frame that arrived without its terminating blank line.
-    buffer += decoder.decode();
-    const trailing = frameData(buffer);
-    if (trailing && !isDoneSentinel(trailing)) {
-      const event = parseEvent(trailing);
-      if (event) onEvent(event);
+    if (!sawSentinel) {
+      buffer += decoder.decode();
+      const trailing = frameData(buffer);
+      if (trailing && !isDoneSentinel(trailing)) {
+        const event = parseEvent(trailing);
+        if (event) onEvent(event);
+      }
     }
   } finally {
+    if (sawSentinel) {
+      // The sentinel is terminal even if a proxy keeps the connection open.
+      try {
+        await reader.cancel();
+      } catch {
+        // The stream may already be closed; releasing the lock is enough.
+      }
+    }
     // Releasing the lock lets an aborted fetch tear the connection down.
     reader.releaseLock();
   }

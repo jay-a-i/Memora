@@ -5,6 +5,7 @@ from uuid import UUID
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass
@@ -26,8 +27,8 @@ class AgentContext:
     from persistence.
     """
 
-    db_session: object = None
-    user_id: UUID = None
+    db_session: AsyncSession | None = None
+    user_id: UUID | None = None
 
 
 class AgentState(TypedDict):

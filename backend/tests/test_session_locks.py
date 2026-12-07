@@ -1,4 +1,4 @@
-"""Tests for SessionLock reference‑counted registry in backend/api/v1/utils/for_chat_api.py."""
+"""Tests for the reference-counted SessionLock registry."""
 
 from __future__ import annotations
 
@@ -16,13 +16,23 @@ from api.v1.utils.for_chat_api import (
 
 @pytest.fixture(autouse=True)
 def clean_registry():
-    """Clear registry before each test."""
+    _session_locks.clear()
+    _session_lock_refs.clear()
+    yield
     _session_locks.clear()
     _session_lock_refs.clear()
 
 
-def test_get_session_lock_idempotent():
-    """Multiple calls return same lock object and increase ref count."""
+async def _wait_until_waiting(lock: SessionLock, count: int = 1) -> None:
+    for _ in range(200):
+        waiters = getattr(lock._lock, "_waiters", None)
+        if waiters is not None and len(waiters) >= count:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("the waiter never reached the lock queue")
+
+
+def test_get_session_lock_reuses_the_same_object_and_counts_references():
     session_id = "session-idempotent"
     lock1 = get_session_lock(session_id)
     assert isinstance(lock1, SessionLock)
@@ -30,59 +40,52 @@ def test_get_session_lock_idempotent():
     assert _session_lock_refs.get(session_id) == 1
 
     lock2 = get_session_lock(session_id)
-    assert lock2 is lock1  # same object
+    assert lock2 is lock1
     assert _session_lock_refs.get(session_id) == 2
 
-    # Release one reference
     lock1._release_reference()
     assert _session_lock_refs.get(session_id) == 1
-    assert _session_locks.get(session_id) is lock1  # still present
+    assert _session_locks.get(session_id) is lock1
 
-    # Release second reference
     lock2._release_reference()
-    # Ref count becomes 0 -> removed from both maps
-    assert _session_lock_refs.get(session_id, None) is None
-    assert _session_locks.get(session_id, None) is None
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
 
 
 @pytest.mark.asyncio
-async def test_session_lock_acquire_release():
-    """Basic acquire/release works."""
-    session_id = "session-acq-rel"
+async def test_acquire_release_cleans_up_the_registry():
+    session_id = "session-acquire-release"
     lock = get_session_lock(session_id)
+
     assert not lock._lock.locked()
     await lock.acquire()
     assert lock._lock.locked()
+
     lock.release()
     assert not lock._lock.locked()
-    # After release, reference count decreased by 1 (from _release_reference)
-    # Initially get_session_lock gave 1 ref, acquire did not add a ref, release calls _release_reference.
-    # So final ref count should be 0 -> removed.
-    assert _session_lock_refs.get(session_id, None) is None
-    assert _session_locks.get(session_id, None) is None
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
 
 
 @pytest.mark.asyncio
-async def test_session_lock_context_manager():
-    """Async context manager acquires and releases."""
-    session_id = "session-ctx"
+async def test_async_with_acquires_and_releases():
+    session_id = "session-context-manager"
     lock = get_session_lock(session_id)
+
     async with lock:
         assert lock._lock.locked()
+
     assert not lock._lock.locked()
-    # After context manager exits, ref count should go to 0 (initial ref from get_session_lock + release from __aexit__)
-    assert _session_lock_refs.get(session_id, None) is None
-    assert _session_locks.get(session_id, None) is None
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
 
 
 @pytest.mark.asyncio
-async def test_session_lock_multiple_holders_independent():
-    """Locks for different session IDs are independent."""
+async def test_independent_sessions_do_not_block_each_other():
     lock_a = get_session_lock("session-a")
     lock_b = get_session_lock("session-b")
+
     assert lock_a is not lock_b
-    assert _session_locks.get("session-a") is lock_a
-    assert _session_locks.get("session-b") is lock_b
 
     await lock_a.acquire()
     await lock_b.acquire()
@@ -92,90 +95,142 @@ async def test_session_lock_multiple_holders_independent():
     lock_a.release()
     lock_b.release()
 
-    assert not lock_a._lock.locked()
-    assert not lock_b._lock.locked()
-    # Both ref counts should be zero after release
-    assert _session_lock_refs.get("session-a", None) is None
-    assert _session_lock_refs.get("session-b", None) is None
+    assert _session_lock_refs.get("session-a") is None
+    assert _session_lock_refs.get("session-b") is None
+    assert _session_locks.get("session-a") is None
+    assert _session_locks.get("session-b") is None
 
 
 @pytest.mark.asyncio
-async def test_session_lock_release_reference_cleanup():
-    """Reference count reaches zero triggers cleanup of lock entry."""
-    session_id = "session-ref-cleanup"
-    lock = get_session_lock(session_id)
-    assert _session_lock_refs.get(session_id) == 1
+async def test_concurrent_requests_for_one_session_are_serialized():
+    session_id = "session-concurrent"
+    active = 0
+    maximum_active = 0
+    order: list[tuple[str, int]] = []
 
-    # Manually call _release_reference once more (simulate holder releasing)
-    lock._release_reference()
-    # Ref count becomes 0 -> removed from maps
-    assert _session_lock_refs.get(session_id, None) is None
-    assert _session_locks.get(session_id, None) is None
+    async def worker(index: int) -> None:
+        nonlocal active, maximum_active
+        lock = get_session_lock(session_id)
+        await lock.acquire()
+        try:
+            active += 1
+            maximum_active = max(maximum_active, active)
+            order.append(("start", index))
+            await asyncio.sleep(0.01)
+            order.append(("end", index))
+        finally:
+            active -= 1
+            lock.release()
 
+    await asyncio.gather(*(worker(index) for index in range(5)))
 
-@pytest.mark.asyncio
-async def test_session_lock_cancellation_drops_reference():
-    """If acquire() is cancelled while waiting, the reference taken by the getter is dropped.
+    assert maximum_active == 1
+    assert len(order) == 10
+    # Every start is immediately followed by its matching end.
+    for index in range(0, len(order), 2):
+        assert order[index][0] == "start"
+        assert order[index + 1] == ("end", order[index][1])
 
-    In the current implementation, acquire() does NOT increment reference count.
-    However, the `get_session_lock` call is separate; cancellation is not modeled here.
-    The only place where cancellation is handled is inside `acquire` method where a
-    `BaseException` is caught and calls `self._release_reference()`.
-    But the reference count in `_session_lock_refs` is only incremented by `get_session_lock`,
-    not by `acquire`. So cancellation handling in acquire will decrement the ref count,
-    possibly cleaning up the lock if refs reach zero.
-    """
-    session_id = "session-cancel"
-    lock = get_session_lock(session_id)  # ref=1
-    assert _session_lock_refs.get(session_id) == 1
-
-    # Start acquiring; we need to simulate cancellation while waiting.
-    # Since the lock's internal lock is free, acquire will succeed immediately, not cancelled.
-    # To test cancellation, we need to have a held lock first.
-    await lock.acquire()  # Now internal lock acquired; ref count still 1.
-    # Now acquire again? The same session lock cannot be acquired concurrently (asyncio.Lock is exclusive).
-    # So we cannot have a waiting acquisition unless we release first.
-    # We'll test cancellation by using `asyncio.wait_for` with short timeout on acquire.
-    # However, if lock is free, acquire will not raise CancelledError.
-    # So we need to create a scenario where lock is already held, and we start a task that tries to acquire and then get cancelled before acquiring.
-    # Let's hold the lock in another task, then cancel a waiting acquisition.
-
-    asyncio.create_task(lock.acquire())
-    # Wait a tiny bit for holder to acquire (should succeed instantly as lock is free? Wait lock is currently free? Actually we just acquired in this coroutine.
-    # Let's restructure: start by acquiring, then in a separate task try to acquire and cancel.
-    # Too complex for a quick test.
-    # Skip this for now.
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
 
 
 @pytest.mark.asyncio
-async def test_session_lock_multiple_references_before_release():
-    """Reference count increments correctly with multiple get_session_lock calls."""
-    session_id = "session-multi-ref"
-    lock1 = get_session_lock(session_id)
+async def test_cancellation_while_waiting_through_acquire_drops_one_reference():
+    session_id = "session-cancel-acquire"
+    holder = get_session_lock(session_id)
+    await holder.acquire()
+
+    waiter = get_session_lock(session_id)
+    task = asyncio.create_task(waiter.acquire())
+    await _wait_until_waiting(waiter)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # The waiter's reference is gone, but the holder's reference keeps the
+    # lock alive.
     assert _session_lock_refs.get(session_id) == 1
+    assert _session_locks.get(session_id) is holder
+    assert holder._lock.locked()
 
-    lock2 = get_session_lock(session_id)
-    assert _session_lock_refs.get(session_id) == 2
+    holder.release()
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
 
-    lock3 = get_session_lock(session_id)
-    assert _session_lock_refs.get(session_id) == 3
 
-    # Acquire internal lock (should be possible only once due to asyncio.Lock)
-    await lock1.acquire()
-    assert lock1._lock.locked()
+@pytest.mark.asyncio
+async def test_cancellation_while_waiting_through_async_with_drops_one_reference():
+    session_id = "session-cancel-context"
+    holder = get_session_lock(session_id)
+    await holder.acquire()
 
-    # Other lock references do not affect internal lock
-    assert not lock2._lock.locked()
-    assert not lock3._lock.locked()
+    waiter = get_session_lock(session_id)
 
-    # Release references
-    lock1.release()  # releases internal lock and decrements ref count
-    assert not lock1._lock.locked()
-    assert _session_lock_refs.get(session_id) == 2  # one ref removed
+    async def enter_and_wait() -> None:
+        async with waiter:
+            await asyncio.Event().wait()
 
-    lock2._release_reference()  # manual release of reference (does not affect internal lock)
+    task = asyncio.create_task(enter_and_wait())
+    await _wait_until_waiting(waiter)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
     assert _session_lock_refs.get(session_id) == 1
+    assert _session_locks.get(session_id) is holder
+    assert holder._lock.locked()
 
-    lock3._release_reference()  # last ref removed
-    assert _session_lock_refs.get(session_id, None) is None
-    assert _session_locks.get(session_id, None) is None
+    holder.release()
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
+
+
+@pytest.mark.asyncio
+async def test_streaming_cancellation_releases_the_holder_reference():
+    session_id = "session-stream-cancel"
+
+    async def stream() -> None:
+        async with get_session_lock(session_id):
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(stream())
+    # Wait until the stream actually holds the lock.
+    for _ in range(200):
+        lock = _session_locks.get(session_id)
+        if lock is not None and lock._lock.locked():
+            break
+        await asyncio.sleep(0)
+    else:
+        raise AssertionError("the stream never acquired the lock")
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None
+
+
+@pytest.mark.asyncio
+async def test_waiter_acquires_after_the_holder_releases_and_then_cleans_up():
+    session_id = "session-handoff"
+    holder = get_session_lock(session_id)
+    await holder.acquire()
+
+    waiter = get_session_lock(session_id)
+    task = asyncio.create_task(waiter.acquire())
+    await _wait_until_waiting(waiter)
+
+    holder.release()
+    await task
+
+    assert waiter._lock.locked()
+    assert _session_lock_refs.get(session_id) == 1
+    assert _session_locks.get(session_id) is waiter
+
+    waiter.release()
+    assert _session_lock_refs.get(session_id) is None
+    assert _session_locks.get(session_id) is None

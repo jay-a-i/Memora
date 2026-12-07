@@ -1,20 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../components/chat/MessageList';
 import { MessageComposer } from '../components/chat/MessageComposer';
-import { ToolActivity } from '../components/chat/ToolActivity';
 import { Button } from '../components/ui/Button';
 import { Notice } from '../components/ui/Notice';
-import { IconCheck, IconClose, IconEdit, IconMenu, IconSidebar } from '../components/ui/Icon';
-import { ApiError } from '../api/client';
+import { IconMenu, IconSidebar } from '../components/ui/Icon';
 import { useChat } from '../hooks/useChat';
 import { useSessions } from '../hooks/useSessions';
 import { useDocuments } from '../hooks/useDocuments';
 import { useTheme } from '../hooks/useTheme';
 import { SettingsModal } from '../components/settings/SettingsModal';
 import { readSidebarCollapsed, writeSidebarCollapsed } from '../utils/preferences';
-import { renameSession } from '../api/chat';
 import type { ChatSessionDto, DocumentDto } from '../types/api';
 
 /**
@@ -41,25 +38,10 @@ export function ChatPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed());
-  const [renameMode, setRenameMode] = useState(false);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renamePending, setRenamePending] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [localTitle, setLocalTitle] = useState<string | null>(null);
 
   useEffect(() => {
     writeSidebarCollapsed(collapsed);
   }, [collapsed]);
-
-  // A rename belongs to one conversation; clear it when navigation changes
-  // sessions so the next title is never overwritten by an optimistic value.
-  useEffect(() => {
-    setRenameMode(false);
-    setRenameDraft('');
-    setRenamePending(false);
-    setRenameError(null);
-    setLocalTitle(null);
-  }, [sessionId]);
 
   /**
    * Resolves the session to stream into, creating one on first send so an
@@ -189,52 +171,7 @@ export function ChatPage() {
   }
 
   const activeTitle =
-    localTitle ?? sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New chat';
-
-  function startRename() {
-    setRenameDraft(activeTitle);
-    setRenameError(null);
-    setRenameMode(true);
-  }
-
-  function cancelRename() {
-    setRenameMode(false);
-    setRenameDraft('');
-    setRenameError(null);
-  }
-
-  async function commitRename(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!sessionId || renamePending) return;
-
-    const title = renameDraft.trim();
-    if (!title) {
-      setRenameError('Enter a title for this conversation.');
-      return;
-    }
-    if (title === activeTitle) {
-      cancelRename();
-      return;
-    }
-
-    const previousTitle = localTitle;
-    setRenamePending(true);
-    setRenameError(null);
-    setLocalTitle(title);
-    try {
-      await renameSession(sessionId, { title });
-      void sessions.refresh();
-      setRenameMode(false);
-      setRenameDraft('');
-    } catch (cause) {
-      setLocalTitle(previousTitle);
-      setRenameError(
-        cause instanceof ApiError ? cause.message : 'Could not rename this conversation.',
-      );
-    } finally {
-      setRenamePending(false);
-    }
-  }
+    sessions.sessions.find((s) => s.id === sessionId)?.title ?? 'New chat';
 
   const retryable =
     chat.error !== null && !chat.error.isClientRejection && !chat.error.isConflict;
@@ -262,6 +199,7 @@ export function ChatPage() {
             sessionsError={sessions.error}
             onSelectSession={(id) => navigate(`/c/${id}`)}
             onDeleteSession={handleDeleteSession}
+            onRenameSession={sessions.renameSession}
             onNewChat={handleNewChat}
             onRetrySessions={() => void sessions.refresh()}
             documents={documents.documents}
@@ -293,73 +231,23 @@ export function ChatPage() {
             icon={<IconMenu className="h-4 w-4" />}
           />
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setCollapsed((value) => !value)}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-expanded={!collapsed}
-            aria-controls="desktop-sidebar"
-            className="hidden md:inline-flex"
-            icon={<IconSidebar className="h-4 w-4" />}
-          />
+          <span className="hidden md:inline-flex">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setCollapsed((value) => !value)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!collapsed}
+              aria-controls="desktop-sidebar"
+              icon={<IconSidebar className="h-4 w-4" />}
+            />
+          </span>
 
-          {renameMode ? (
-            <form
-              onSubmit={commitRename}
-              className="flex min-w-0 flex-1 items-center gap-1"
-            >
-              <input
-                value={renameDraft}
-                onChange={(event) => setRenameDraft(event.target.value)}
-                aria-label="Conversation title"
-                maxLength={255}
-                autoFocus
-                onFocus={(event) => event.currentTarget.select()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelRename();
-                  }
-                }}
-                className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1 text-sm font-medium text-ink outline-none focus:border-ink-muted"
-              />
-              <Button
-                type="submit"
-                variant="ghost"
-                size="sm"
-                disabled={renamePending}
-                aria-label="Save conversation title"
-                className="h-7 w-7 p-0"
-                icon={<IconCheck className="h-3.5 w-3.5" />}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={cancelRename}
-                disabled={renamePending}
-                aria-label="Cancel renaming"
-                className="h-7 w-7 p-0"
-                icon={<IconClose className="h-3.5 w-3.5" />}
-              />
-            </form>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-ink">
-                {activeTitle}
-              </h1>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={startRename}
-                aria-label="Rename conversation"
-                title="Rename conversation"
-                className="h-7 w-7 shrink-0 p-0 text-ink-muted"
-                icon={<IconEdit className="h-3.5 w-3.5" />}
-              />
-            </div>
-          )}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-ink">
+              {activeTitle}
+            </h1>
+          </div>
 
           {(chat.sending || chat.preparing) && (
             <span
@@ -371,22 +259,6 @@ export function ChatPage() {
             </span>
           )}
         </header>
-
-        {renameError && (
-          <div
-            role="alert"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-danger-border bg-danger-surface px-3 py-1.5 text-[11px] text-danger"
-          >
-            <span>{renameError}</span>
-            <button
-              type="button"
-              onClick={() => setRenameError(null)}
-              className="rounded px-1 font-medium underline underline-offset-2"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
 
         {chat.historyError && (
           <div className="px-3 pt-3 sm:px-5">
@@ -450,15 +322,6 @@ export function ChatPage() {
           loadingOlder={chat.loadingOlder}
           olderError={chat.olderError?.message ?? null}
           onLoadOlder={() => void chat.loadOlder()}
-          activitySlot={
-            chat.activeTools.length > 0 || chat.completedTools.length > 0 ? (
-              <ToolActivity
-                active={chat.activeTools}
-                completed={chat.completedTools}
-                streaming={chat.sending}
-              />
-            ) : null
-          }
           emptyAction={
             documents.documents.length === 0 ? (
               <p className="text-[11px] text-ink-muted">
@@ -501,6 +364,7 @@ export function ChatPage() {
               sessionsError={sessions.error}
               onSelectSession={(id) => navigate(`/c/${id}`)}
               onDeleteSession={handleDeleteSession}
+              onRenameSession={sessions.renameSession}
               onNewChat={handleNewChat}
               onRetrySessions={() => void sessions.refresh()}
               documents={documents.documents}

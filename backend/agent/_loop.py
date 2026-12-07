@@ -7,9 +7,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from sqlalchemy.exc import SQLAlchemyError
 
-from agent import AGENT_SYSTEM_PROMPT, AgentContext, AgentState
 from core import client_message, settings
-from tools import TOOLS_MAP, tool_schemas
+from tools import TOOLS_MAP, build_sources, is_envelope, tool_schemas
+from tools.results import NO_MATCHES, NOT_FOUND, empty, error as tool_error, ok
+
+from .output_guard import sanitize_tool_output
+from .prompts import AGENT_SYSTEM_PROMPT
+from .state import AgentContext, AgentState
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +28,20 @@ llm = ChatOpenAI(
     parallel_tool_calls=settings.PARALLEL_TOOL_CALL,
 )
 
+_TOOL_LABELS = {
+    "hybrid_search": "Searching your documents…",
+    "doc_inspector": "Inspecting a document…",
+    "web_search": "Searching the web…",
+    "metadata_filter": "Checking your documents…",
+}
+
+_TOOL_ERROR_MESSAGES = {
+    "hybrid_search": "The document search could not be completed.",
+    "doc_inspector": "The document could not be inspected.",
+    "metadata_filter": "The document list could not be retrieved.",
+    "web_search": "The web search could not be completed.",
+}
+
 
 def get_llm():
     """
@@ -33,6 +51,14 @@ def get_llm():
     re-running module import, which would otherwise require live API keys.
     """
     return llm
+
+
+def _content_as_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return ""
 
 
 def _session_of(runtime: Runtime | None):
@@ -59,6 +85,58 @@ def _user_id_of(runtime: Runtime | None):
     return getattr(context, "user_id", None)
 
 
+def _normalise_tool_result(tool_name: str, raw_result: object) -> dict:
+    """Accept the structured envelope, and tolerate a legacy tool payload."""
+    if is_envelope(raw_result):
+        return raw_result
+
+    if isinstance(raw_result, dict):
+        if "error" in raw_result:
+            return tool_error(tool_name, message=str(raw_result["error"]))
+        if "note" in raw_result:
+            return empty(tool_name, reason=NO_MATCHES, message=str(raw_result["note"]))
+        if "warning" in raw_result:
+            return empty(tool_name, reason=NOT_FOUND, message=str(raw_result["warning"]))
+        if isinstance(raw_result.get("results"), list):
+            return ok(
+                tool_name,
+                summary=f"Found {len(raw_result['results'])} result(s).",
+                data=raw_result["results"],
+            )
+        return ok(tool_name, summary="The tool completed.", data=raw_result)
+
+    if isinstance(raw_result, list):
+        if raw_result and all(
+            isinstance(item, dict) and "error" in item for item in raw_result
+        ):
+            return tool_error(tool_name, message=str(raw_result[0]["error"]))
+        if raw_result and all(
+            isinstance(item, dict) and ("note" in item or "warning" in item)
+            for item in raw_result
+        ):
+            item = raw_result[0]
+            reason = NOT_FOUND if "warning" in item else NO_MATCHES
+            return empty(tool_name, reason=reason, message=str(item.get("warning") or item.get("note")))
+        return ok(
+            tool_name,
+            summary=f"Found {len(raw_result)} result(s).",
+            data=raw_result,
+        )
+
+    return ok(tool_name, summary="The tool completed.", data=raw_result)
+
+
+def _safe_tool_error(tool_name: str, exc: BaseException) -> str:
+    """A client-safe failure sentence; the traceback stays in the log."""
+    base = _TOOL_ERROR_MESSAGES.get(tool_name, "The tool could not be completed.")
+    detail = client_message(exc)
+    # client_message collapses unknown failures to a generic sentence. Only
+    # append a detail that is actually informative and safe.
+    if detail and not detail.startswith("An internal error occurred"):
+        return f"{base} {detail}"
+    return base
+
+
 async def llm_node(state: AgentState, runtime: Runtime):
     """
     The core LLM node.
@@ -80,6 +158,15 @@ async def llm_node(state: AgentState, runtime: Runtime):
     )
 
     response = await llm.ainvoke(_messages)
+
+    # A non-streaming caller (scripts, tests, checkpoint recovery) must never
+    # receive a raw tool payload as the final answer. The streaming endpoint
+    # applies the same guard to tokens before they reach the browser.
+    if not getattr(response, "tool_calls", None):
+        text = _content_as_text(response.content)
+        cleaned = sanitize_tool_output(text)
+        if cleaned != text:
+            response = response.model_copy(update={"content": cleaned})
 
     return {
         "messages": [response],
@@ -103,6 +190,11 @@ def decision(state: AgentState):
 async def tool_executor(state: AgentState, runtime: Runtime):
     """
     A custom node to execute tools requested by the LLM.
+
+    The executor is the single owner of failure handling for a tool call: it
+    rolls the request session back once, converts the failure into an explicit
+    error envelope, and emits a terminal tool event. Tools therefore let
+    database errors propagate instead of swallowing them.
     """
 
     messages = state["messages"]
@@ -116,67 +208,46 @@ async def tool_executor(state: AgentState, runtime: Runtime):
     tool_calls = getattr(last_message, "tool_calls", None) or []
     for tool_call in tool_calls:
         tool_name = tool_call["name"]
-        tool_args = tool_call.get("args") or {}
+        tool_args = dict(tool_call.get("args") or {})
         tool_call_id = tool_call.get("id") or f"call_{tool_name}"
+        label = _TOOL_LABELS.get(tool_name, tool_name.replace("_", " ").capitalize())
 
-        writer({"type": "tool_start", "name": tool_name, "status": f"Running {tool_name}..."})
+        # The model must never be able to choose the identity or session used
+        # by a tool. Reserved arguments are supplied by the executor only.
+        tool_args.pop("db_session", None)
+        tool_args.pop("user_id", None)
 
-        if user_id is None:
-            logger.error("Tool %s called without a user context", tool_name)
-            formatted_result = json.dumps({"error": "User context is missing. Cannot run tools."})
-            tool_responses.append(
-                ToolMessage(
-                    content=formatted_result,
-                    tool_call_id=tool_call_id,
-                    name=tool_name,
-                )
-            )
-            writer({"type": "tool_end", "name": tool_name})
-            continue
+        writer(
+            {
+                "type": "tool_start",
+                "name": tool_name,
+                "call_id": tool_call_id,
+                "status": label,
+                "label": label,
+            }
+        )
+
+        envelope: dict
 
         try:
-            tool_function = TOOLS_MAP.get(tool_name)
+            if user_id is None:
+                logger.error("Tool %s called without a user context", tool_name)
+                envelope = tool_error(
+                    tool_name,
+                    message="The tool could not run because the user context was missing.",
+                )
+            else:
+                tool_function = TOOLS_MAP.get(tool_name)
 
-            if not tool_function:
-                raise ValueError(f"Tool {tool_name} not found in registry.")
+                if not tool_function:
+                    raise ValueError(f"Tool {tool_name} not found in registry.")
 
-            raw_result = await tool_function(**tool_args, db_session=db_session, user_id=user_id)
-
-            if tool_name == "hybrid_search":
-                sources = []
-
-                if isinstance(raw_result, list):
-                    for row in raw_result:
-                        if not isinstance(row, dict):
-                            continue
-
-                        document_id = row.get("document_id")
-                        label = row.get("source")
-
-                        # Ignore informational/error objects that aren't search results.
-                        if not document_id or not label:
-                            continue
-
-                        sources.append(
-                            {
-                                "label": label,
-                                "filename": label,
-                                "document_id": document_id,
-                                "chunk": row.get("chunk_index"),
-                                "score": row.get("relevance_score"),
-                                "snippet": str(row.get("content", ""))[:300],
-                            }
-                        )
-
-                if sources:
-                    writer(
-                        {
-                            "type": "sources",
-                            "sources": sources,
-                        }
-                    )
-
-            formatted_result = json.dumps(raw_result, default=str)
+                raw_result = await tool_function(
+                    **tool_args,
+                    db_session=db_session,
+                    user_id=user_id,
+                )
+                envelope = _normalise_tool_result(tool_name, raw_result)
 
         except Exception as e:
             logger.exception("Tool %s failed", tool_name)
@@ -189,16 +260,41 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                         "Could not roll back after tool failure",
                         exc_info=True,
                     )
-            formatted_result = json.dumps(
-                {"error": f"Error executing {tool_name}: {client_message(e)}"}
+
+            envelope = tool_error(tool_name, message=_safe_tool_error(tool_name, e))
+
+        try:
+            sources = build_sources(
+                tool_name,
+                envelope,
+                document_id=tool_args.get("document_id"),
             )
+        except Exception:
+            # A citation-shaping bug must not fail the answer itself.
+            logger.exception("Could not build sources for tool %s", tool_name)
+            sources = []
 
-        tool_message = ToolMessage(
-            content=formatted_result, tool_call_id=tool_call_id, name=tool_name
+        if sources:
+            writer({"type": "sources", "sources": sources})
+
+        formatted_result = json.dumps(envelope, default=str)
+
+        tool_responses.append(
+            ToolMessage(
+                content=formatted_result,
+                tool_call_id=tool_call_id,
+                name=tool_name,
+            )
         )
-        tool_responses.append(tool_message)
 
-        writer({"type": "tool_end", "name": tool_name})
+        writer(
+            {
+                "type": "tool_end",
+                "name": tool_name,
+                "call_id": tool_call_id,
+                "status": envelope.get("status", "error"),
+            }
+        )
 
     return {
         "messages": tool_responses,

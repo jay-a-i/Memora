@@ -38,6 +38,8 @@ interface SidebarProps {
   onSelectSession: (id: string) => void;
   /** Runs after the delete is confirmed in the dialog. */
   onDeleteSession: (session: ChatSessionDto) => Promise<void>;
+  /** Optimistically renames a conversation; resolves false on failure. */
+  onRenameSession: (id: string, title: string) => Promise<boolean>;
   onNewChat: () => void;
   onRetrySessions: () => void;
 
@@ -70,6 +72,7 @@ export function Sidebar(props: SidebarProps) {
     sessionsError,
     onSelectSession,
     onDeleteSession,
+    onRenameSession,
     onNewChat,
     onRetrySessions,
     documents,
@@ -247,6 +250,7 @@ export function Sidebar(props: SidebarProps) {
               onClose?.();
             }}
             onDelete={setSessionPendingDelete}
+            onRename={onRenameSession}
             onNewChat={onNewChat}
           />
         </nav>

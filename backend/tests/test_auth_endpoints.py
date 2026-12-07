@@ -483,3 +483,30 @@ async def test_reset_password_rejects_invalid_token(monkeypatch):
 def test_chat_session_model_still_has_owner_column():
     """Account deletion cascades from users; the owner column is the anchor."""
     assert "user_id" in ChatSession.__table__.columns
+
+
+async def test_login_sets_a_secure_cookie_when_configured(monkeypatch):
+    user = make_user(username="jdoe", email="jdoe@example.com")
+    db = EndpointDB(user)
+    monkeypatch.setattr(auth_endpoints, "verify_password", lambda *_: True)
+    monkeypatch.setattr(auth_endpoints.settings, "COOKIE_SECURE", True)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/login",
+            json={"username_or_email": "jdoe", "password": "a-long-test-password"},
+        )
+
+    assert response.status_code == 200
+    assert "secure" in response.headers["set-cookie"].lower()
+
+
+def test_live_auth_token_index_is_partial_and_unique():
+    index = next(
+        index
+        for index in AuthToken.__table__.indexes
+        if index.name == "uq_auth_tokens_live"
+    )
+
+    assert index.unique is True
+    assert index.dialect_options["postgresql"]["where"] is not None

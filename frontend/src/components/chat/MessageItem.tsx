@@ -1,6 +1,7 @@
 import { Markdown } from './Markdown';
 import { StreamingCursor } from './StreamingCursor';
 import { Sources } from './Sources';
+import { ToolActivity } from './ToolActivity';
 import type { ChatMessage } from '../../hooks/useChat';
 
 /**
@@ -9,6 +10,9 @@ import type { ChatMessage } from '../../hooks/useChat';
  * User turns are compact and right-aligned on a raised surface; assistant
  * turns get the full reading measure with markdown. Neither is wrapped in a
  * heavy card -- separation comes from alignment, spacing and typography.
+ *
+ * Tool activity is rendered inside the assistant turn, directly above the
+ * answer, so it stays attached to the response it produced.
  *
  * `animate` is true only for messages created in this browser session, so
  * history loaded from the database appears without motion.
@@ -32,17 +36,18 @@ export function MessageItem({ message, animate = false }: MessageItemProps) {
     );
   }
 
-  const isEmpty = message.content.length === 0;
+  const isEmpty = message.content.trim().length === 0;
 
   return (
     <div className={`px-1 py-3 ${enter}`}>
       <div className="max-w-3xl">
-        {isEmpty && message.streaming ? (
-          // Nothing has arrived yet; the ToolActivity slot above carries the moment.
-          <p className="text-sm italic text-ink-muted">Thinking…</p>
-        ) : (
-          <Markdown>{message.content}</Markdown>
-        )}
+        <ToolActivity
+          activities={message.toolActivity}
+          streaming={message.streaming ?? false}
+          showThinking={isEmpty}
+        />
+
+        {!isEmpty && <Markdown>{message.content}</Markdown>}
 
         {message.streaming && !isEmpty && <StreamingCursor />}
 
