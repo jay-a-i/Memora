@@ -68,20 +68,29 @@ export function LoginPage() {
           disabled={pending}
         />
 
-        <TextField
-          label="Password"
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          required
-          minLength={12}
-          maxLength={128}
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          placeholder="Your password"
-          hint="At least 12 characters."
-          disabled={pending}
-        />
+        <div className="space-y-1.5">
+          <TextField
+            label="Password"
+            type="password"
+            name="password"
+            autoComplete="current-password"
+            required
+            minLength={12}
+            maxLength={128}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="Your password"
+            disabled={pending}
+          />
+          <div className="flex justify-end">
+            <Link
+              to="/forgot-password"
+              className="text-[11px] font-medium text-ink-muted underline-offset-2 hover:text-ink hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </div>
+        </div>
 
         {error && <FormError>{error}</FormError>}
 

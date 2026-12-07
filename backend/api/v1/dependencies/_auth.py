@@ -1,85 +1,68 @@
 import hashlib
+from datetime import UTC, datetime, timedelta
 from typing import Final
-from datetime import timedelta, datetime, timezone
 
-from fastapi import Depends, status, HTTPException, Cookie, Response
-
-from sqlalchemy import select, func
+from fastapi import Cookie, Depends, HTTPException, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from schemas import TokenResponse
-from db import (
-    get_db, User, UserSession,
-    AuthToken, AuthTokenPurpose
-)
 from api.v1.utils import (
     create_user_session_token_and_token_hash,
-    hash_session_token, generate_auth_token
+    generate_auth_token,
+    hash_session_token,
 )
-
+from core import settings
+from db import AuthToken, AuthTokenPurpose, User, UserSession, get_db
 
 _SESSION_COOKIE_NAME: Final[str] = "memora_session"
 _SESSION_PATH: Final[str] = "/"
 
-_SESSION_TTL: Final[timedelta] = timedelta(days=7) #TTL = Time To Live
+_SESSION_TTL: Final[timedelta] = timedelta(days=7)  # TTL = Time To Live
 _SESSION_REFRESH_THRESHOLD: Final[timedelta] = timedelta(days=1)
 _SESSION_ABSOLUTE_MAX: Final[timedelta] = timedelta(days=30)
 
 
 EMAIL_VERIFICATION_TTL = timedelta(hours=24)
-PASSWORD_RESET_TTL = timedelta(hours=1)      # OWASP: 15–60 min is enough[reference:6]
+PASSWORD_RESET_TTL = timedelta(hours=1)  # OWASP: 15–60 min is enough[reference:6]
 
 
-def _set_session_cookie(
-    response: Response,
-    token: TokenResponse,
-    *,
-    secure: bool = False
-) -> None:
+def _set_session_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         key=_SESSION_COOKIE_NAME,
-        value=token.access_token,
+        value=token,
         max_age=int(_SESSION_ABSOLUTE_MAX.total_seconds()),
         path=_SESSION_PATH,
         domain=None,
-        secure=secure,
+        secure=settings.COOKIE_SECURE,
         httponly=True,
-        samesite="lax"
+        samesite="lax",
     )
 
 
-
-def _clear_session_cookie(
-    response: Response,
-    *,
-    secure: bool = False 
-) -> None:
+def _clear_session_cookie(response: Response) -> None:
     response.delete_cookie(
         key=_SESSION_COOKIE_NAME,
         path=_SESSION_PATH,
         domain=None,
-        secure=secure,
+        secure=settings.COOKIE_SECURE,
         httponly=True,
-        samesite="lax"
+        samesite="lax",
     )
 
 
-
 async def _create_session(
-        user: User,
-        ttl: timedelta = _SESSION_TTL,
-        db: AsyncSession = Depends(get_db)
-) -> TokenResponse:
-    
-    """Create user session token and token hash, 
-       save the token in Datebase and return the raw token to the client.
-       This is for login endpoint only"""
-    
+    user: User, ttl: timedelta = _SESSION_TTL, db: AsyncSession = Depends(get_db)
+) -> str:
+    """Create user session token and token hash.
+
+    Save the hash in the database and return the raw token so the caller can
+    place it in the HttpOnly cookie. The raw token must never be serialized
+    into a response body.
+    """
+
     token, token_hash = create_user_session_token_and_token_hash()
     session = UserSession(
-        user_id=user.id,
-        token_hash=token_hash,
-        expires_at=datetime.now(timezone.utc) + ttl
+        user_id=user.id, token_hash=token_hash, expires_at=datetime.now(UTC) + ttl
     )
 
     db.add(session)
@@ -87,19 +70,11 @@ async def _create_session(
     await db.commit()
     await db.refresh(session)
 
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        expires_in=int(ttl.total_seconds())
-    )
-
+    return token
 
 
 async def get_current_session(
-    session_cookie: str | None = Cookie(
-        default=None,
-        alias=_SESSION_COOKIE_NAME
-    ),
+    session_cookie: str | None = Cookie(default=None, alias=_SESSION_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> tuple[User, UserSession]:
 
@@ -107,7 +82,6 @@ async def get_current_session(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
         )
 
     token_hash = hash_session_token(session_cookie)
@@ -117,7 +91,7 @@ async def get_current_session(
         .where(
             UserSession.token_hash == token_hash,
             UserSession.revoked_at.is_(None),
-            UserSession.expires_at > func.now()
+            UserSession.expires_at > func.now(),
         )
     )
 
@@ -126,11 +100,10 @@ async def get_current_session(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session",
-            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user, session = row
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     if session.expires_at - now < _SESSION_REFRESH_THRESHOLD:
         absolute_deadline = session.created_at + _SESSION_ABSOLUTE_MAX
@@ -141,13 +114,9 @@ async def get_current_session(
     return (user, session)
 
 
-
-async def get_current_user(
-    pair: tuple[User, UserSession] = Depends(get_current_session)
-) -> User:
+async def get_current_user(pair: tuple[User, UserSession] = Depends(get_current_session)) -> User:
     """Main dependency for every endpoint"""
     return pair[0]
-
 
 
 async def issue_auth_token(
@@ -157,7 +126,7 @@ async def issue_auth_token(
     ttl: timedelta,
 ) -> str:
     """Invalidate any live tokens for this purpose, then issue a fresh one."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     live = await db.execute(
         select(AuthToken).where(
@@ -169,13 +138,19 @@ async def issue_auth_token(
     for old in live.scalars():
         old.used_at = now
 
+    # Flush the UPDATEs before the INSERT so the partial unique index
+    # (user_id, purpose) WHERE used_at IS NULL cannot see two live rows.
+    await db.flush()
+
     raw, digest = generate_auth_token()
-    db.add(AuthToken(
-        user_id=user_id,
-        purpose=purpose.value,
-        token_hash=digest,
-        expires_at=now + ttl,
-    ))
+    db.add(
+        AuthToken(
+            user_id=user_id,
+            purpose=purpose.value,
+            token_hash=digest,
+            expires_at=now + ttl,
+        )
+    )
     await db.commit()
     return raw
 
@@ -187,15 +162,17 @@ async def consume_auth_token(
 ) -> AuthToken | None:
     """Atomically validate and mark a token used. Returns None if invalid."""
     digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     result = await db.execute(
-        select(AuthToken).where(
+        select(AuthToken)
+        .where(
             AuthToken.token_hash == digest,
             AuthToken.purpose == purpose.value,
             AuthToken.used_at.is_(None),
             AuthToken.expires_at > now,
-        ).with_for_update()
+        )
+        .with_for_update()
     )
     token = result.scalar_one_or_none()
     if token is None:

@@ -1,50 +1,46 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import (
     APIRouter,
-    Depends,
-    status,
-    HTTPException,
-    Response,
-    Request,
     BackgroundTasks,
+    Depends,
+    HTTPException,
+    Request,
+    Response,
+    status,
 )
 from fastapi.concurrency import run_in_threadpool
-
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-
-from core import settings, limiter, check_email_rate_limit
-from services import send_email
-from db import (
-    get_db, User, ChatSession,
-    UserSession, AuthTokenPurpose
-)
-from api.v1.utils import (
-    _hasher, hash_password, 
-    verify_password, thread_id_for
-)   
 from api.v1.dependencies import (
-    _create_session, get_current_user,
-    get_current_session, _set_session_cookie, 
-    _clear_session_cookie, issue_auth_token, 
-    consume_auth_token, EMAIL_VERIFICATION_TTL, 
+    EMAIL_VERIFICATION_TTL,
     PASSWORD_RESET_TTL,
+    _clear_session_cookie,
+    _create_session,
+    _set_session_cookie,
+    consume_auth_token,
+    get_current_session,
+    get_current_user,
+    issue_auth_token,
 )
+from api.v1.utils import _hasher, hash_password, thread_id_for, verify_password
+from core import check_email_rate_limit, limiter, settings
+from db import AuthTokenPurpose, ChatSession, User, UserSession, get_db
 from schemas import (
-    LoginRequest, 
-    SignUpRequest,
-    UserResponse,
-    UserMetadata,
-    ForgotPasswordRequest,
-    ResetPasswordRequest,
-    VerifyEmailRequest,
-    VerificationResponse,
     DeleteAccountRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    ResetPasswordRequest,
+    SignUpRequest,
+    UserMetadata,
+    UserResponse,
+    VerificationResponse,
+    VerifyEmailRequest,
 )
+from services import send_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -57,7 +53,7 @@ _DUMMY_HASH = _hasher.hash("dummy-password-for-timing-equalization")
     response_model=UserResponse,
     summary="New user sign up",
 )
-@limiter.limit("5/hour") #IP Based ratelimiting
+@limiter.limit("5/hour")  # IP Based ratelimiting
 async def signup(
     request: Request,
     payload: SignUpRequest,
@@ -67,17 +63,16 @@ async def signup(
 ):
     username = payload.username.strip().lower()
     email = payload.email.lower().strip()
-    await check_email_rate_limit(email, limit="2/hour", namespace="signup") #email based rate limiting
+    await check_email_rate_limit(
+        email, limit="2/hour", namespace="signup"
+    )  # email based rate limiting
 
-    hashed_password = await run_in_threadpool(
-        hash_password,
-        payload.password.get_secret_value()
-    )
+    hashed_password = await run_in_threadpool(hash_password, payload.password.get_secret_value())
     user = User(
-            username=username,
-            email=email,
-            hashed_password=hashed_password,
-        )
+        username=username,
+        email=email,
+        hashed_password=hashed_password,
+    )
     db.add(user)
     try:
         await db.commit()
@@ -90,12 +85,10 @@ async def signup(
         ).scalar_one_or_none()
         if existing_user:
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Username is already taken"
+                status_code=status.HTTP_409_CONFLICT, detail="Username is already taken"
             )
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email is already registered"
+            status_code=status.HTTP_409_CONFLICT, detail="Email is already registered"
         )
 
     try:
@@ -110,16 +103,16 @@ async def signup(
         )
     except Exception:
         logger.exception("Failed to issue verification email for user %s", user.id)
-        await db.rollback() #User can hit "/auth/resend-verification" endpoint later to get their email verified
+        await (
+            db.rollback()
+        )  # User can hit "/auth/resend-verification" endpoint later to get their email verified
 
     token = await _create_session(user=user, db=db)
     _set_session_cookie(response, token)
 
     return UserResponse(
-        access_token=token,
         user_metadata=UserMetadata.model_validate(user),
     )
-
 
 
 @router.post(
@@ -128,12 +121,9 @@ async def signup(
     summary="Login for registered user",
     response_model=UserResponse,
 )
-@limiter.limit("5/minute") #IP based ratelimiting
+@limiter.limit("5/minute")  # IP based ratelimiting
 async def login(
-    request: Request,
-    payload: LoginRequest,
-    response: Response,
-    db: AsyncSession = Depends(get_db)
+    request: Request, payload: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)
 ):
     username_or_email = payload.username_or_email.lower().strip()
     await check_email_rate_limit(username_or_email, limit="20/hour", namespace="login")
@@ -141,49 +131,37 @@ async def login(
     # Look up by username OR email
     if "@" in username_or_email:
         user = (
-            await db.execute(select(User).where(
-                User.email == username_or_email))
+            await db.execute(select(User).where(User.email == username_or_email))
         ).scalar_one_or_none()
     else:
         user = (
-            await db.execute(select(User).where(
-                User.username == username_or_email))
+            await db.execute(select(User).where(User.username == username_or_email))
         ).scalar_one_or_none()
 
     if user is None:
         # Burnnig similar Argon2 time as a real verification so response time
         # does not reveal whether the account exists or not.
-        await run_in_threadpool(
-            verify_password, _DUMMY_HASH, payload.password.get_secret_value()
-        ) 
+        await run_in_threadpool(verify_password, _DUMMY_HASH, payload.password.get_secret_value())
         raise HTTPException(401, "Incorrect username or password")
 
     is_valid = await run_in_threadpool(
-        verify_password, user.hashed_password, payload.password.get_secret_value())
+        verify_password, user.hashed_password, payload.password.get_secret_value()
+    )
 
-    if not is_valid: 
+    if not is_valid:
         raise HTTPException(401, "Incorrect username or password")
 
     token = await _create_session(user=user, db=db)
     _set_session_cookie(response, token)
 
     return UserResponse(
-        access_token=token,
         user_metadata=UserMetadata.model_validate(user),
     )
 
 
-
-@router.get(
-    "/me",
-    status_code=status.HTTP_200_OK,
-    response_model=UserMetadata
-)
-async def me(
-    user: User = Depends(get_current_user)
-):
+@router.get("/me", status_code=status.HTTP_200_OK, response_model=UserMetadata)
+async def me(user: User = Depends(get_current_user)):
     return UserMetadata.model_validate(user)
-
 
 
 @router.post(
@@ -193,14 +171,12 @@ async def me(
 async def logout(
     response: Response,
     pair: tuple[User, UserSession] = Depends(get_current_session),
-    db: AsyncSession = Depends(get_db)
-)-> None:
+    db: AsyncSession = Depends(get_db),
+) -> None:
     _, session = pair
-    session.revoked_at = datetime.now(timezone.utc)
+    session.revoked_at = datetime.now(UTC)
     await db.commit()
     _clear_session_cookie(response)
-    return None
-
 
 
 @router.post(
@@ -218,12 +194,10 @@ async def logout_all(
             UserSession.user_id == user.id,
             UserSession.revoked_at.is_(None),
         )
-        .values(revoked_at=datetime.now(timezone.utc))
+        .values(revoked_at=datetime.now(UTC))
     )
     await db.commit()
     _clear_session_cookie(response)
-    return None
-
 
 
 @router.post(
@@ -232,22 +206,20 @@ async def logout_all(
     status_code=status.HTTP_202_ACCEPTED,
     summary="Request a password reset link",
 )
-@limiter.limit("5/hour") 
+@limiter.limit("5/hour")
 async def forgot_password(
     request: Request,
     response: Response,
     payload: ForgotPasswordRequest,
     background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> VerificationResponse:
-    
+
     email = payload.email.lower().strip()
 
     await check_email_rate_limit(email, limit="3/hour", namespace="pwreset")
 
-    user = (
-        await db.execute(select(User).where(User.email == email))
-        ).scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
 
     if user is not None:
         raw_token = await issue_auth_token(
@@ -270,29 +242,26 @@ async def forgot_password(
     )
 
 
-
 @router.post(
     "/reset-password",
     status_code=status.HTTP_200_OK,
     response_model=VerificationResponse,
     summary="Reset a password using an emailed token",
 )
-@limiter.limit("3/hour") #IP Based RateLimiting
+@limiter.limit("3/hour")  # IP Based RateLimiting
 async def reset_password(
     request: Request,
     response: Response,
     payload: ResetPasswordRequest,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> VerificationResponse:
-    
-    auth_token = await consume_auth_token(
-        db, payload.token, AuthTokenPurpose.PASSWORD_RESET
-    )
+
+    auth_token = await consume_auth_token(db, payload.token, AuthTokenPurpose.PASSWORD_RESET)
 
     if auth_token is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This reset link is invalid or has expired"
+            detail="This reset link is invalid or has expired",
         )
 
     user = await db.get(User, auth_token.user_id)
@@ -305,20 +274,17 @@ async def reset_password(
     user.hashed_password = await run_in_threadpool(
         hash_password, payload.confirm_password.get_secret_value()
     )
-    user.updated_at = datetime.now(timezone.utc)
+    user.updated_at = datetime.now(UTC)
 
     await db.execute(
         update(UserSession)
         .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
-        .values(revoked_at=datetime.now(timezone.utc))
+        .values(revoked_at=datetime.now(UTC))
     )
 
     await db.commit()
 
-    return VerificationResponse(
-        message="Password updated. Please log in again."
-    )
-
+    return VerificationResponse(message="Password updated. Please log in again.")
 
 
 @router.post(
@@ -327,7 +293,7 @@ async def reset_password(
     response_model=VerificationResponse,
     summary="Verify email address using an emailed token",
 )
-@limiter.limit("10/hour")  #IP Based RateLimiting
+@limiter.limit("10/hour")  # IP Based RateLimiting
 async def verify_email(
     request: Request,
     response: Response,
@@ -335,9 +301,7 @@ async def verify_email(
     db: AsyncSession = Depends(get_db),
 ) -> VerificationResponse:
 
-    auth_token = await consume_auth_token(
-        db, payload.token, AuthTokenPurpose.EMAIL_VERIFICATION
-    )
+    auth_token = await consume_auth_token(db, payload.token, AuthTokenPurpose.EMAIL_VERIFICATION)
     if auth_token is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -347,41 +311,38 @@ async def verify_email(
     user = await db.get(User, auth_token.user_id)
     if user is None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="Invalid verification token."
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid verification token."
         )
 
     if user.email_verified_at is None:
-        user.email_verified_at = datetime.now(timezone.utc)
-        await db.commit()
+        user.email_verified_at = datetime.now(UTC)
 
-    return VerificationResponse(
-        message="Email verified"
-    )
+    # Commit unconditionally: consume_auth_token marked the token used, and
+    # that state must persist even when the account was already verified.
+    await db.commit()
 
+    return VerificationResponse(message="Email verified")
 
 
 @router.post(
     "/resend-verification",
     status_code=status.HTTP_200_OK,
     response_model=VerificationResponse,
-    summary="Resend the email verification link"
+    summary="Resend the email verification link",
 )
-@limiter.limit("5/hour") #IP Based RateLimiting
+@limiter.limit("5/hour")  # IP Based RateLimiting
 async def resend_verification(
     request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> VerificationResponse:
 
     if user.email_verified_at is not None:
-        VerificationResponse(message="Email is already verfied")
+        return VerificationResponse(message="Email is already verified")
 
-    await check_email_rate_limit(
-        user.email, limit="3/hour", namespace="resend-verify"
-    )
+    await check_email_rate_limit(user.email, limit="3/hour", namespace="resend-verify")
 
     raw_token = await issue_auth_token(
         db, user.id, AuthTokenPurpose.EMAIL_VERIFICATION, EMAIL_VERIFICATION_TTL
@@ -399,10 +360,7 @@ async def resend_verification(
         ),
     )
 
-    return VerificationResponse(
-        message="A new verification link has been sent to your email."
-    )
-
+    return VerificationResponse(message="A new verification link has been sent to your email.")
 
 
 @router.delete(
@@ -418,7 +376,7 @@ async def delete_account(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-  
+
     is_valid = await run_in_threadpool(
         verify_password,
         user.hashed_password,
@@ -426,28 +384,24 @@ async def delete_account(
     )
     if not is_valid:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_403_FORBIDDEN,
             detail="Incorrect password.",
         )
 
-    logger.warning(
-        "Account deletion for user %s (%s)", user.id, user.email
-    )
+    logger.warning("Account deletion for user %s (%s)", user.id, user.email)
 
     session_ids = (
-        await db.execute(
-            select(ChatSession.id).where(ChatSession.user_id == user.id)
-        )
-    ).scalars().all()
+        (await db.execute(select(ChatSession.id).where(ChatSession.user_id == user.id)))
+        .scalars()
+        .all()
+    )
 
     checkpointer = request.app.state.checkpointer
     for sid in session_ids:
         try:
             await checkpointer.adelete_thread(thread_id_for(sid))
         except Exception:
-            logger.exception(
-                "Failed to delete checkpointer thread for session %s", sid
-            )
+            logger.exception("Failed to delete checkpointer thread for session %s", sid)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Could not complete deletion. Please try again.",
@@ -457,4 +411,3 @@ async def delete_account(
     await db.commit()
 
     _clear_session_cookie(response)
-    return None

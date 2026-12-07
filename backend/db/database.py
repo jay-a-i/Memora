@@ -1,13 +1,14 @@
 import logging
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
-    create_async_engine,
     AsyncSession,
     async_sessionmaker,
+    create_async_engine,
 )
-from core import settings, client_message
+
+from core import client_message, settings
 
 logger = logging.getLogger(__name__)
 

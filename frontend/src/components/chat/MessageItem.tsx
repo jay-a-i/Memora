@@ -46,8 +46,8 @@ export function MessageItem({ message, animate = false }: MessageItemProps) {
 
         {message.streaming && !isEmpty && <StreamingCursor />}
 
-        {/* Sources appear only after the assistant has finished responding. */}
-        {!message.streaming && <Sources sources={message.sources} />}
+        {/* Appears with the first source and stays attached for history. */}
+        <Sources sources={message.sources} />
       </div>
     </div>
   );

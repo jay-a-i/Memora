@@ -1,11 +1,11 @@
+import logging
 import os
 import re
-import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-    
+
 # Path separators and traversal sequences are stripped rather than escaped, so
 # a filename like "../../etc/passwd" cannot escape the upload directory.
 _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]+")

@@ -1,15 +1,15 @@
-from .email import send_email
 from .chunking import chunk_text
 from .doc_to_md import _doc_to_md, _docx_to_md
-from .embedding import embed_query, embed_documents
+from .email import send_email
+from .embedding import embed_documents, embed_query
 from .ingestion import ProcessFile
 
 __all__ = [
-    "send_email",
-    "chunk_text", 
+    "ProcessFile",
     "_doc_to_md",
     "_docx_to_md",
-    "embed_query",
+    "chunk_text",
     "embed_documents",
-    "ProcessFile"
+    "embed_query",
+    "send_email",
 ]

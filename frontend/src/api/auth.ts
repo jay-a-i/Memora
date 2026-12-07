@@ -38,6 +38,24 @@ export function resendVerification(): Promise<VerificationResponseDto> {
   return http.post<VerificationResponseDto>('/auth/resend-verification', {});
 }
 
+/** POST /auth/forgot-password -> requests a reset link. The response is generic. */
+export function forgotPassword(email: string): Promise<VerificationResponseDto> {
+  return http.post<VerificationResponseDto>('/auth/forgot-password', { email });
+}
+
+/** POST /auth/reset-password -> consumes the emailed token and sets a new password. */
+export function resetPassword(
+  token: string,
+  newPassword: string,
+  confirmPassword: string,
+): Promise<VerificationResponseDto> {
+  return http.post<VerificationResponseDto>('/auth/reset-password', {
+    token,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+  });
+}
+
 /** POST /auth/verify-email -> consumes the token from the emailed link. */
 export function verifyEmail(token: string): Promise<VerificationResponseDto> {
   return http.post<VerificationResponseDto>('/auth/verify-email', { token });
@@ -47,7 +65,8 @@ export function verifyEmail(token: string): Promise<VerificationResponseDto> {
  * DELETE /auth/account -> permanently deletes the account and all owned data.
  *
  * The backend verifies the current password in the request body. A wrong
- * password returns 401 and must not be treated as an expired session.
+ * password returns 403; 401 still means the session expired, so the global
+ * unauthorized handler must run for this path.
  */
 export function deleteAccount(password: string): Promise<void> {
   return http.delete<void>('/auth/account', { password });

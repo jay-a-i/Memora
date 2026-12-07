@@ -1,10 +1,16 @@
 # db/models/auth_token.py
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 
 from sqlalchemy import (
-    Column, DateTime, ForeignKey, Index, String, Text, UniqueConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -12,7 +18,7 @@ from db.models.base import Base
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class AuthTokenPurpose(str, Enum):
@@ -36,6 +42,12 @@ class AuthToken(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     __table_args__ = (
-        Index("idx_auth_tokens_user_purpose", "user_id", "purpose"),
+        Index(
+            "uq_auth_tokens_live",
+            "user_id",
+            "purpose",
+            unique=True,
+            postgresql_where=text("used_at IS NULL"),
+        ),
         Index("idx_auth_tokens_expires", "expires_at"),
     )

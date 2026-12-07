@@ -65,15 +65,15 @@ let unauthorizedHandler: UnauthorizedHandler | null = null;
 /**
  * Registers the single consumer (the auth provider) for expired sessions.
  *
- * Some endpoints use 401 for a local failure -- an incorrect password on login
- * or account deletion -- rather than an expired session, so those paths are
- * excluded from the global handler.
+ * Login and signup are exempt because their 401 means "incorrect credentials",
+ * not "expired session". Account deletion now returns 403 for a bad password,
+ * so its 401 unambiguously means the session is no longer valid.
  */
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
 }
 
-const UNAUTHORIZED_EXEMPT_PATHS = new Set(['/auth/login', '/auth/signup', '/auth/account']);
+const UNAUTHORIZED_EXEMPT_PATHS = new Set(['/auth/login', '/auth/signup']);
 
 /** Lets the SSE transport report an expired session through the same path. */
 export function reportUnauthorized(path: string): void {

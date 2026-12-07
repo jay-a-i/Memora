@@ -1,7 +1,7 @@
 import logging
 import uuid
 
-from sqlalchemy import text, bindparam, String, Integer
+from sqlalchemy import Integer, String, bindparam, text
 
 from core import client_message
 
@@ -24,21 +24,21 @@ METADATA_FILTER_SCHEMA = {
             "properties": {
                 "filename_contains": {
                     "type": "string",
-                    "description": "Case-insensitive substring to match against the filename. Omit for all files."
+                    "description": "Case-insensitive substring to match against the filename. Omit for all files.",
                 },
                 "file_type": {
                     "type": "string",
-                    "description": "File extension without the dot, e.g. 'pdf'. Omit for all types."
+                    "description": "File extension without the dot, e.g. 'pdf'. Omit for all types.",
                 },
                 "status": {
                     "type": "string",
                     "enum": ["PROCESSING", "COMPLETED", "FAILED"],
-                    "description": "Ingestion status to filter on. Omit for all statuses."
+                    "description": "Ingestion status to filter on. Omit for all statuses.",
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of documents to return. Defaults to 100, and values are capped at 100."                
-                }
+                    "description": "Maximum number of documents to return. Defaults to 100, and values are capped at 100.",
+                },
             },
             "required": [],
         },
@@ -69,7 +69,7 @@ FILTER_SQL = text(
     bindparam("filename", type_=String()),
     bindparam("file_type", type_=String()),
     bindparam("status", type_=String()),
-    bindparam("limit", type_=Integer())
+    bindparam("limit", type_=Integer()),
 )
 
 
@@ -80,7 +80,7 @@ async def execute_metadata_filter(
     db_session=None,
     user_id=None,
     limit: int | None = 100,
-    **kwargs
+    **kwargs,
 ) -> list:
     if not db_session:
         return [{"error": "Database session missing. Cannot query metadata."}]
@@ -123,9 +123,7 @@ async def execute_metadata_filter(
                     "status": row["status"],
                     "chunk_count": row["chunk_count"],
                     **(
-                        {"error_message": row["error_message"]}
-                        if row["status"] == "FAILED"
-                        else {}
+                        {"error_message": row["error_message"]} if row["status"] == "FAILED" else {}
                     ),
                 }
             )

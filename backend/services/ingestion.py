@@ -6,16 +6,15 @@ import uuid
 
 from sqlalchemy import delete, select
 
-from core import settings, SafeError, client_message, log_and_client_message
+from core import SafeError, client_message, log_and_client_message, settings
 from db import AsyncSessionLocal, Document, DocumentChunk
-from services import chunk_text, _doc_to_md, _docx_to_md, embed_documents
 from schemas import DocumentStatus
+from services import _doc_to_md, _docx_to_md, chunk_text, embed_documents
 
 logger = logging.getLogger(__name__)
 
 
 class ProcessFile:
-
     def __init__(self, doc_converter=_doc_to_md, chunker=chunk_text, embedder=embed_documents):
         self.doc_to_md = doc_converter
         self.chunk_text = chunker
@@ -124,9 +123,7 @@ class ProcessFile:
                     )
 
                 await db_session.execute(
-                    delete(DocumentChunk).where(
-                        DocumentChunk.document_id == document_id
-                    )
+                    delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
                 )
 
                 chunk_records = []
@@ -152,15 +149,13 @@ class ProcessFile:
                 doc.error_message = None
                 await db_session.commit()
 
-                logger.info(
-                    "Ingested document %s: %s chunks", document_id, len(chunk_records)
-                )
+                logger.info("Ingested document %s: %s chunks", document_id, len(chunk_records))
                 return (
                     f"SUCCESS: Document {document_id} processed successfully — "
                     f"{len(chunk_records)} chunks created and embedded."
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # The stored message reaches API clients and the LLM through
             # DocumentResponse and metadata_filter, so only the safe summary is
             # persisted; the traceback stays in the log.

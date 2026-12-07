@@ -23,17 +23,17 @@ DOC_INSPECTOR_SCHEMA = {
             "properties": {
                 "document_id": {
                     "type": "string",
-                    "description": "The UUID of the document (retrieved from hybrid_search)."
+                    "description": "The UUID of the document (retrieved from hybrid_search).",
                 },
                 "chunk_index": {
                     "type": "integer",
-                    "description": "The exact integer index of the chunk you want to inspect."
+                    "description": "The exact integer index of the chunk you want to inspect.",
                 },
                 "window_size": {
                     "type": "integer",
                     "description": f"How many chunks before and after to retrieve. Default is 1, maximum is {MAX_WINDOW}.",
-                    "default": 1
-                }
+                    "default": 1,
+                },
             },
             "required": ["document_id", "chunk_index"],
         },
@@ -60,14 +60,13 @@ async def execute_doc_inspector(
     window_size: int = 1,
     db_session=None,
     user_id=None,
-    **kwargs
+    **kwargs,
 ) -> list:
-    
+
     if db_session is None:
         return [{"error": "Database session missing. Cannot inspect document."}]
     if user_id is None:
         return [{"error": "User context missing. Cannot inspect document."}]
-
 
     try:
         doc_uuid = uuid.UUID(str(document_id))
@@ -92,8 +91,7 @@ async def execute_doc_inspector(
             return [
                 {
                     "warning": (
-                        f"No chunks found for document {document_id} around "
-                        f"index {chunk_index}."
+                        f"No chunks found for document {document_id} around index {chunk_index}."
                     )
                 }
             ]

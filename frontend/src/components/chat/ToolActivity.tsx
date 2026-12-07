@@ -43,6 +43,11 @@ export function ToolActivity({ active, completed, streaming }: ToolActivityProps
     if (active.length > 0) setExpanded(true);
   }, [active.length]);
 
+  // Once the turn ends, collapse to the summary. The user can reopen it.
+  useEffect(() => {
+    if (!streaming) setExpanded(false);
+  }, [streaming]);
+
   if (active.length === 0 && completed.length === 0) {
     // No tool activity at all: show "Thinking..." while streaming only.
     if (!streaming) return null;

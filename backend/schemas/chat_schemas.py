@@ -1,6 +1,5 @@
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,21 +43,18 @@ class ChatMessageSchema(BaseModel):
 
 class ChatRequestSchema(BaseModel):
     session_id: str
-    messages: List[ChatMessageInputSchema] = Field(min_length=1)
+    messages: list[ChatMessageInputSchema] = Field(min_length=1)
 
     turn_id: str = Field(
         ...,
         min_length=1,
         max_length=64,
-        description=(
-            "Stable ID for one logical user turn. "
-            "Reuse it when retrying that turn."
-        ),
+        description=("Stable ID for one logical user turn. Reuse it when retrying that turn."),
     )
 
 
 class ChatSessionCreateSchema(BaseModel):
-    title: Optional[str] = Field(default="New Chat", max_length=255)
+    title: str | None = Field(default="New Chat", max_length=255)
 
 
 class ChatSessionUpdateSchema(BaseModel):
@@ -76,5 +72,5 @@ class ChatSessionResponseSchema(BaseModel):
 
 class ChatHistoryResponseSchema(BaseModel):
     session_id: UUID
-    messages: List[ChatMessageSchema]
+    messages: list[ChatMessageSchema]
     next_before_seq: int | None = None

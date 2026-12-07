@@ -1,6 +1,7 @@
-from uuid import UUID
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated, Sequence, TypedDict
+from typing import Annotated, TypedDict
+from uuid import UUID
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages

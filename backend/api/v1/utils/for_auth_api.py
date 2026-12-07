@@ -1,15 +1,10 @@
+import hashlib
 import logging
 import secrets
-import hashlib
 from typing import Final
 
 from argon2 import PasswordHasher
-from argon2.exceptions import (
-    VerifyMismatchError, 
-    VerificationError, 
-    InvalidHashError, 
-    InvalidHash
-)
+from argon2.exceptions import InvalidHash, InvalidHashError, VerificationError, VerifyMismatchError
 
 logger = logging.getLogger(__name__)
 
@@ -36,23 +31,19 @@ def hash_password(password: str):
 
 def verify_password(hashed_password: str, raw_password: str):
     try:
-        return _hasher.verify(
-            hash=hashed_password, 
-            password=raw_password)
+        return _hasher.verify(hash=hashed_password, password=raw_password)
     except VerifyMismatchError:
         return False
     except (VerificationError, InvalidHashError, InvalidHash) as exc:
         logger.warning("argon2: unable to verify hash_password and plane_password")
         raise ValueError(
-            f"Error verifing hash_password and plane_password\nError: [{str(exc)}]"
-        )  from exc
+            f"Error verifing hash_password and plane_password\nError: [{exc!s}]"
+        ) from exc
 
 
 def create_user_session_token_and_token_hash() -> tuple[str, str]:
     token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(
-        token.encode("utf-8")
-    ).hexdigest()
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     return token, token_hash
 

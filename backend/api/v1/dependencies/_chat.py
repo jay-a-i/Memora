@@ -1,12 +1,11 @@
 import uuid
 
-
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from db import ChatMessage 
+from db import ChatMessage
 from schemas import MessageRole
 
 
@@ -19,9 +18,7 @@ async def _load_history_page(
 
     limit = max(1, min(int(limit), 100))
 
-    stmt = select(ChatMessage).where(
-        ChatMessage.session_id == session_id
-    )
+    stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
 
     if before_seq is not None:
         stmt = stmt.where(ChatMessage.seq < before_seq)

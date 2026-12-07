@@ -1,5 +1,4 @@
 import logging
-from typing import List, Optional
 
 from langchain_core.documents import Document
 from langchain_text_splitters import (
@@ -21,7 +20,7 @@ HEADERS_TO_SPLIT_ON = [
 ]
 
 
-def chunk_text(file_path: str) -> Optional[List[Document]]:
+def chunk_text(file_path: str) -> list[Document] | None:
     """Splits a Markdown file into semantic chunks based on headers and character count.
 
     Applies a two-stage chunking strategy: first splitting text at Markdown header boundaries

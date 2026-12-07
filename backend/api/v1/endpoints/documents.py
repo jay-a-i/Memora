@@ -1,7 +1,7 @@
+import asyncio
+import logging
 import os
 import uuid
-import logging
-import asyncio
 
 from fastapi import (
     APIRouter,
@@ -15,30 +15,24 @@ from fastapi import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.v1.dependencies import get_current_user
+from api.v1.utils import _discard_partial_upload, _persist_upload, _safe_filename, clamp_page
 from core import settings
-from db import (
-    get_db, User, 
-    Document, 
-    DocumentChunk
-)
+from db import Document, DocumentChunk, User, get_db
 from schemas import (
+    DocumentChunkResponse,
+    DocumentChunksResponse,
     DocumentListResponse,
     DocumentResponse,
     DocumentStatus,
     DocumentUploadResponse,
-    DocumentChunkResponse,
-    DocumentChunksResponse,
 )
 from services import ProcessFile
-from api.v1.utils import (
-    _safe_filename, _discard_partial_upload,
-    clamp_page, _persist_upload
-)
-from api.v1.dependencies import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter() 
+router = APIRouter()
+
 
 @router.post(
     "/upload",
@@ -78,9 +72,7 @@ async def upload_document(
         if len(contents) > settings.MAX_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=(
-                    f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."
-                ),
+                detail=(f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."),
             )
 
     doc_id = uuid.uuid4()
@@ -175,8 +167,10 @@ async def list_documents(
     total = await db.scalar(
         select(func.count())
         .select_from(Document)
-        .where(Document.user_id == current_user.id,)
+        .where(
+            Document.user_id == current_user.id,
         )
+    )
 
     return DocumentListResponse(
         documents=[DocumentResponse.model_validate(d) for d in documents],
@@ -198,8 +192,7 @@ async def get_document_status(
     Fetches status and metadata for a single document by its UUID.
     """
     result = await db.execute(
-        select(Document)
-        .where(
+        select(Document).where(
             Document.id == document_id,
             Document.user_id == current_user.id,
         )
@@ -234,8 +227,7 @@ async def list_document_chunks(
 
     page_limit, page_offset = clamp_page(limit, offset, 200)
     result = await db.execute(
-        select(Document)
-        .where(
+        select(Document).where(
             Document.id == document_id,
             Document.user_id == current_user.id,
         )
@@ -263,10 +255,7 @@ async def list_document_chunks(
     return DocumentChunksResponse(
         document_id=document_id,
         total=total or 0,
-        chunks=[
-            DocumentChunkResponse.model_validate(c)
-            for c in chunks.scalars().all()
-        ],
+        chunks=[DocumentChunkResponse.model_validate(c) for c in chunks.scalars().all()],
     )
 
 
@@ -285,10 +274,9 @@ async def delete_document(
     The ON DELETE CASCADE relationship automatically deletes associated chunks in pgvector.
     """
     result = await db.execute(
-        select(Document)
-        .where(
+        select(Document).where(
             Document.id == document_id,
-            Document.user_id == current_user.id, 
+            Document.user_id == current_user.id,
         )
     )
     document = result.scalar_one_or_none()
@@ -303,4 +291,3 @@ async def delete_document(
     # the chunks in the database rather than loading every row into memory.
     await db.delete(document)
     await db.commit()
-    return None

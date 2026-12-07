@@ -1,11 +1,11 @@
 import json
-from typing import Annotated
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import HttpUrl, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict, NoDecode
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-#backend/core/config.py -> parents[0]=core, parents[1]=backend
+# backend/core/config.py -> parents[0]=core, parents[1]=backend
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -14,39 +14,43 @@ class Settings(BaseSettings):
     Configurations class for the whole project.
     """
 
-    PROJECT_NAME: str        
-    BACKEND_VERSION: str 
+    PROJECT_NAME: str
+    BACKEND_VERSION: str
     CORS_ORIGINS: Annotated[list[str], NoDecode]
     FRONTEND_URL: str
     REDIS_URL: str
+    COOKIE_SECURE: bool = False
+    # Comma-separated proxy addresses or CIDR ranges that Uvicorn may trust
+    # when reading X-Forwarded-For. Never use "*" in production.
+    FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
-    #Database
+    # Database
     DATABASE_URL: str
-    DB_ECHO: bool            
+    DB_ECHO: bool
     DB_POOL_SIZE: int = Field(gt=0)
     DB_MAX_OVERFLOW: int = Field(ge=-1)
 
-    #AuthEmail (SMTP = Simple Mail Transfer Protocol)
+    # AuthEmail (SMTP = Simple Mail Transfer Protocol)
     SMTP_HOST: str
     SMTP_PORT: int = 587
     SMTP_FROM: str
     SMTP_USER: str
     SMTP_PASSWORD: str
 
-    #API KEYS
-    OPENROUTER_API_KEY: str 
-    COHERE_API_KEY: str     
+    # API KEYS
+    OPENROUTER_API_KEY: str
+    COHERE_API_KEY: str
     TAVILY_API_KEY: str = ""
 
-    #Models
+    # Models
     LLM: str
     EMBEDDING_MODEL: str
 
-    #Embeddings
+    # Embeddings
     EMBEDDING_DIMENSIONS: int = Field(gt=0)
     EMBEDDING_BATCH_SIZE: int = Field(gt=0)
 
-    #Ingestion
+    # Ingestion
     MAX_UPLOAD_BYTES: int = Field(gt=0)
     CHUNK_SIZE: int = Field(gt=0)
     CHUNK_OVERLAP: int = Field(ge=0)
@@ -55,20 +59,19 @@ class Settings(BaseSettings):
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool
 
-    #Agent
+    # Agent
     MAX_CONTEXT_TOKENS: int = Field(gt=0)
     TOOL_CHOICE: str
     PARALLEL_TOOL_CALL: bool
 
-    #Checkpointer
+    # Checkpointer
     CHECKPOINTER_POOL_SIZE: int = Field(gt=0)
     CHECKPOINTER_TIMEOUT: float = Field(gt=0)
 
     model_config = SettingsConfigDict(
-        env_file= BACKEND_DIR / "app.env",
+        env_file=BACKEND_DIR / "app.env",
         extra="ignore",
     )
-
 
     @field_validator(
         "OPENROUTER_API_KEY",
@@ -99,13 +102,26 @@ class Settings(BaseSettings):
                 value = value.split(",")
 
         if not isinstance(value, (list, tuple)):
-            raise ValueError("Expected a list or comma-separated string.")
+            raise TypeError("Expected a list or comma-separated string.")
 
         if not all(isinstance(item, str) for item in value):
             raise ValueError("Every list item must be a string.")
 
         return [item.strip() for item in value if item.strip()]
 
+    @field_validator("CORS_ORIGINS", mode="after")
+    @classmethod
+    def _normalise_origins(cls, values: list[str]) -> list[str]:
+        """Origins are compared exactly, so remove cosmetic trailing slashes."""
+        return [value.rstrip("/") for value in values]
+
+    @field_validator("FRONTEND_URL", mode="after")
+    @classmethod
+    def _normalise_frontend_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if not value:
+            raise ValueError("FRONTEND_URL cannot be empty.")
+        return value
 
     @field_validator("DATABASE_URL")
     @classmethod
@@ -119,27 +135,17 @@ class Settings(BaseSettings):
             v = v.replace("postgresql://", "postgresql+asyncpg://", 1)
 
         if not v.startswith("postgresql+asyncpg://"):
-            raise ValueError(
-                "DATABASE_URL must use PostgreSQL with the asyncpg driver."
-            )
+            raise ValueError("DATABASE_URL must use PostgreSQL with the asyncpg driver.")
 
         return v
 
-
-    @field_validator(
-        "LLM", 
-        "EMBEDDING_MODEL", 
-        mode="after"
-    )
+    @field_validator("LLM", "EMBEDDING_MODEL", mode="after")
     @classmethod
     def _reject_blank_model_id(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError(
-                "Must put an LLM and Embedding model in app.env"
-            )
+            raise ValueError("Must put an LLM and Embedding model in app.env")
         return v.strip()
 
-    
     @model_validator(mode="after")
     def _check_chunk_overlap(self) -> "Settings":
         if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
@@ -148,5 +154,6 @@ class Settings(BaseSettings):
                 f"CHUNK_SIZE ({self.CHUNK_SIZE})"
             )
         return self
+
 
 settings = Settings()

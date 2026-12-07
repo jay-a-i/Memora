@@ -1,0 +1,71 @@
+"""Shared pytest configuration.
+
+Tests must never reach the real database, Redis, LLM, embedding or SMTP
+services. Environment values below are deliberately fake and are injected
+before application modules import ``core.settings``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND_DIR))
+
+TEST_ENV = {
+    "PROJECT_NAME": "MEMORA-TEST",
+    "BACKEND_VERSION": "test",
+    "CORS_ORIGINS": '["http://localhost:3000"]',
+    "FRONTEND_URL": '"http://localhost:3000/"',
+    "REDIS_URL": "redis://localhost:6399/15",
+    "COOKIE_SECURE": "false",
+    "FORWARDED_ALLOW_IPS": "127.0.0.1",
+    "DATABASE_URL": "postgresql+asyncpg://test:test@localhost:5432/memora_test",
+    "DB_ECHO": "false",
+    "DB_POOL_SIZE": "5",
+    "DB_MAX_OVERFLOW": "0",
+    "SMTP_HOST": "smtp.invalid",
+    "SMTP_PORT": "587",
+    "SMTP_FROM": "test@example.com",
+    "SMTP_USER": "test@example.com",
+    "SMTP_PASSWORD": "test-only",
+    "OPENROUTER_API_KEY": "test-openrouter-key",
+    "COHERE_API_KEY": "test-cohere-key",
+    "TAVILY_API_KEY": "",
+    "LLM": "test/llm",
+    "EMBEDDING_MODEL": "test/embedding",
+    "EMBEDDING_DIMENSIONS": "1536",
+    "EMBEDDING_BATCH_SIZE": "32",
+    "MAX_UPLOAD_BYTES": "26214400",
+    "CHUNK_SIZE": "1000",
+    "CHUNK_OVERLAP": "200",
+    "INGEST_BATCH_SIZE": "500",
+    "UPLOAD_DIR": "temp_uploads",
+    "ALLOWED_EXTENSIONS": '[".pdf", ".txt", ".md", ".docx"]',
+    "EXTRACT_IMAGES": "false",
+    "MAX_CONTEXT_TOKENS": "12000",
+    "TOOL_CHOICE": "auto",
+    "PARALLEL_TOOL_CALL": "true",
+    "CHECKPOINTER_POOL_SIZE": "5",
+    "CHECKPOINTER_TIMEOUT": "30",
+}
+
+for key, value in TEST_ENV.items():
+    os.environ[key] = value
+
+import pytest  # noqa: E402
+
+from core import limiter as limiter_module  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def disable_slowapi() -> None:
+    """Endpoint tests must not talk to Redis through the SlowAPI decorator."""
+    previous = limiter_module.enabled
+    limiter_module.enabled = False
+    try:
+        yield
+    finally:
+        limiter_module.enabled = previous

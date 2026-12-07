@@ -46,7 +46,3 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 filterwarnings = ["ignore::DeprecationWarning"]
-
-[tool.ruff]
-line-length = 100
-target-version = "py312"

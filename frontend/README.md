@@ -147,3 +147,29 @@ weight, letter-spacing and opacity rather than colour:
 
 There are no emojis in the interface. Icons are inline SVG drawn with
 `currentColor`, so they inherit the text colour by construction.
+
+## Auth and UI behavior
+
+Auth uses the backend's PostgreSQL-backed **HttpOnly `memora_session`** cookie; no token is sent in JSON. The `AuthProvider` distinguishes between service‑unavailable errors (5xx, network) and expired sessions (401). Unavailability shows a clear retry screen without clearing the session cookie, while expired sessions return to the sign‑in screen.
+
+Password reset flow is available via public `/forgot-password` and `/reset-password` pages. The reset token is stripped from the URL once used so it never appears in the browser’s address bar.
+
+**Sources bar:** The document sources bar appears as soon as the first source arrives, even during streaming. When expanded it shows the snippet alongside citation metadata. The snippet is rendered as plain text inside a scrollable card.
+
+**Tool activity:** The tool list reveals itself when a tool starts, and automatically collapses to a summary line once the turn ends. The user can reopen it manually. Each turn resets independently.
+
+**Security settings:** The backend enforces an allow‑list of `Origin` values and falls back to the `Sec‑Fetch‑Site` header for non‑browser clients. Requests without either header are allowed only for safe methods. Cookie security (`COOKIE_SECURE`) and proxy trust (`FORWARDED_ALLOW_IPS`) are configured via environment variables.
+
+**Rate limiting:** Redis outages produce a controlled 503 with a `Retry-After: 5` header; the limiter never fails open.
+
+## Recent changes
+
+- Auth contract moved to cookie‑only sessions; TokenResponse removed from schemas.
+- Added /forgot-password and /reset-password routes with secure token handling.
+- Sources bar renders snippets during streaming; ToolActivity auto‑collapses after completion.
+- Auth context introduces `unavailable` status and explicit retry.
+- Origin allow‑list middleware with `Sec‑Fetch‑Site` fallback.
+- Redis outage yields 503 via `StorageError`/`RedisError`; `FORWARDED_ALLOW_IPS` set to loopback.
+- Session locks use reference‑counted registry; DOCX conversion ordered via `iter_inner_content()`.
+- All public credentials in test files replaced with placeholders.
+- Type safety: `frontend/types/api.ts` updated; `backend/.venv` includes ruff for validation.

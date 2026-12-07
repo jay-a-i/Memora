@@ -4,7 +4,10 @@ import { ChatPage } from './pages/ChatPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { useAuth } from './auth/AuthContext';
+import { Button } from './components/ui/Button';
 import { IconSpinner } from './components/ui/Icon';
 
 /**
@@ -26,6 +29,37 @@ function LoadingScreen() {
       <p className="text-xs" role="status" aria-live="polite">
         Loading Memora...
       </p>
+    </div>
+  );
+}
+
+/**
+ * Shown when /auth/me could not be reached or returned a server error.
+ *
+ * The session cookie is deliberately left alone: a backend outage is not
+ * evidence that the user signed out.
+ */
+function AuthUnavailableScreen({
+  message,
+  onRetry,
+}: {
+  message: string | null;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 bg-app px-6 text-center">
+      <div className="max-w-sm">
+        <p className="text-sm font-semibold text-ink">Can't reach Memora right now</p>
+        <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">
+          {message ?? 'The authentication service is temporarily unavailable.'}
+        </p>
+        <p className="mt-1.5 text-[11px] text-ink-muted">
+          Your session has not been cleared. Try again in a moment.
+        </p>
+      </div>
+      <Button variant="solid" onClick={onRetry}>
+        Try again
+      </Button>
     </div>
   );
 }
@@ -62,9 +96,17 @@ function PublicOnly({ children }: { children: ReactNode }) {
 }
 
 export function App() {
-  const { status } = useAuth();
+  const { status, authError, retryAuth } = useAuth();
 
   if (status === 'loading') return <LoadingScreen />;
+  if (status === 'unavailable') {
+    return (
+      <AuthUnavailableScreen
+        message={authError}
+        onRetry={() => void retryAuth()}
+      />
+    );
+  }
 
   return (
     <Routes>
@@ -84,8 +126,10 @@ export function App() {
           </PublicOnly>
         }
       />
-      {/* Verification links may be opened in a browser without a session. */}
+      {/* Verification and reset links may be opened without a session. */}
       <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         path="/c/:sessionId"
         element={

@@ -1,4 +1,4 @@
 {
-  "email": "jayazad864@gmail.com",
-  "password": "ILOVEMYWIFE4EVER"
+  "email": "<TEST_USERNAME>",
+  "password": "<TEST_PASSWORD>"
 }

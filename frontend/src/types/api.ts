@@ -15,22 +15,13 @@ export interface UserMetadataDto {
   email_verified_at: string | null;
 }
 
-/** backend/schemas/auth_schemas.py: TokenResponse */
-export interface TokenResponseDto {
-  access_token: string;
-  token_type: 'bearer' | null;
-  expires_in: number;
-}
-
 /**
  * backend/schemas/auth_schemas.py: UserResponse
  *
- * The access token is present in the JSON body but is never used by the
- * frontend: the same request also sets the HttpOnly `memora_session` cookie,
- * which is the only credential the browser should hold.
+ * The session token is delivered only in the HttpOnly `memora_session`
+ * cookie, so this body contains user metadata and nothing else.
  */
 export interface UserResponseDto {
-  access_token: TokenResponseDto;
   user_metadata: UserMetadataDto;
 }
 

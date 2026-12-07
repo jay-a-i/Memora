@@ -1,33 +1,40 @@
+import asyncio
 import logging
 import uuid
-import asyncio
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from datetime import datetime, timezone
-from typing import AsyncGenerator
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from fastapi import (
-    APIRouter, 
-    Depends, 
-    HTTPException, 
-    Request, 
-    status, 
-    Query
-)
-
-from langgraph.errors import GraphRecursionError
 from langchain_core.messages import (
-    HumanMessage, 
     AIMessage,
+    HumanMessage,
     RemoveMessage,
 )
-
+from langgraph.errors import GraphRecursionError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent import AgentContext
+from api.v1.dependencies import (
+    _claim_user_turn,
+    _find_oldest_unfinished_user_turn,
+    _find_turn_message,
+    _load_history_page,
+    _store_assistant_turn,
+    get_current_user,
+)
+from api.v1.utils import (
+    _checkpoint_answer_for_turn,
+    _content_as_text,
+    _merge_sources,
+    _sse,
+    get_session_lock,
+    thread_id_for,
+)
 from core import log_and_client_message
-from db import get_db, ChatSession, User
+from db import ChatSession, User, get_db
 from schemas import (
     ChatHistoryResponseSchema,
     ChatMessageSchema,
@@ -37,18 +44,6 @@ from schemas import (
     ChatSessionUpdateSchema,
     MessageRole,
 )
-
-from api.v1.utils import (
-    _sse, thread_id_for, _content_as_text, 
-    _checkpoint_answer_for_turn,
-    _merge_sources, get_session_lock,
-)
-from api.v1.dependencies import (
-    get_current_user, _load_history_page,
-    _find_turn_message, _find_oldest_unfinished_user_turn,
-    _claim_user_turn, _store_assistant_turn,
-)
-
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +96,9 @@ async def chat_stream(
 
         user_msg = payload.messages[-1].content
 
-
         result = await db_session.execute(
-            select(ChatSession)
-            .where(
-                ChatSession.id == session_uuid,
-                ChatSession.user_id == current_user.id
+            select(ChatSession).where(
+                ChatSession.id == session_uuid, ChatSession.user_id == current_user.id
             )
         )
 
@@ -114,26 +106,20 @@ async def chat_stream(
 
         if session is None:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chat session not found."
+                status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found."
             )
 
         graph = getattr(request.app.state, "graph", None)
 
         if graph is None:
             logger.warning("The Graph is Unvailable.")
-            
+
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Please try again later",
             )
-        
-        config = {
-            "configurable": {
-                "thread_id": thread_id_for(session_uuid)
-            },
-            "recursion_limit": 30
-        }
+
+        config = {"configurable": {"thread_id": thread_id_for(session_uuid)}, "recursion_limit": 30}
 
         snapshot = await graph.aget_state(config)
         checkpoint_messages = list(snapshot.values.get("messages", []))
@@ -147,11 +133,7 @@ async def chat_stream(
             None,
         )
 
-        run_context = AgentContext(
-            db_session=db_session,
-            user_id=current_user.id
-            )
-
+        run_context = AgentContext(db_session=db_session, user_id=current_user.id)
 
         existing_user = await _find_turn_message(
             db_session,
@@ -172,10 +154,7 @@ async def chat_stream(
             session_uuid,
         )
 
-        if (
-            pending_turn is not None
-            and pending_turn.turn_id != payload.turn_id
-        ):
+        if pending_turn is not None and pending_turn.turn_id != payload.turn_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
@@ -203,10 +182,7 @@ async def chat_stream(
             elif snapshot.next:
                 # There is unfinished graph work. Resume only if it belongs
                 # to the same logical user turn.
-                if (
-                    last_checkpointed_user is None
-                    or last_checkpointed_user.id != payload.turn_id
-                ):
+                if last_checkpointed_user is None or last_checkpointed_user.id != payload.turn_id:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail=(
@@ -236,8 +212,7 @@ async def chat_stream(
                     replay_answer = recovered_answer
 
                 elif not any(
-                    isinstance(message, HumanMessage)
-                    and message.id == payload.turn_id
+                    isinstance(message, HumanMessage) and message.id == payload.turn_id
                     for message in checkpoint_messages
                 ):
                     # The SQL turn exists, but the graph never checkpointed its input.
@@ -259,16 +234,13 @@ async def chat_stream(
                         (
                             index
                             for index, message in enumerate(checkpoint_messages)
-                            if isinstance(message, HumanMessage)
-                            and message.id == payload.turn_id
+                            if isinstance(message, HumanMessage) and message.id == payload.turn_id
                         ),
                         None,
                     )
 
                     turn_messages = (
-                        checkpoint_messages[turn_index + 1:]
-                        if turn_index is not None
-                        else []
+                        checkpoint_messages[turn_index + 1 :] if turn_index is not None else []
                     )
 
                     last_assistant_message = next(
@@ -288,11 +260,7 @@ async def chat_stream(
                         # Remove the empty AI response from the checkpoint.
                         await graph.aupdate_state(
                             config,
-                            {
-                                "messages": [
-                                    RemoveMessage(id=last_assistant_message.id)
-                                ]
-                            },
+                            {"messages": [RemoveMessage(id=last_assistant_message.id)]},
                         )
 
                         # Re-run the same logical turn. Reuse the original HumanMessage ID
@@ -358,18 +326,27 @@ async def chat_stream(
                     # retry of a completed turn shows the same citations as the
                     # original response.
                     if existing_assistant is not None and existing_assistant.sources:
-                        yield _sse({
-                            "type": "sources",
-                            "sources": existing_assistant.sources,
-                        })
+                        yield _sse(
+                            {
+                                "type": "sources",
+                                "sources": existing_assistant.sources,
+                            }
+                        )
 
                     if replay_answer:
-                        yield _sse({
-                            "type": "chunk",
-                            "content": replay_answer,
-                        })
+                        yield _sse(
+                            {
+                                "type": "chunk",
+                                "content": replay_answer,
+                            }
+                        )
 
-                    yield _sse({"type": "done", "session_id": str(session_uuid),})
+                    yield _sse(
+                        {
+                            "type": "done",
+                            "session_id": str(session_uuid),
+                        }
+                    )
                     yield "data: [DONE]\n\n"
                     return
 
@@ -383,11 +360,8 @@ async def chat_stream(
                         stream_mode=["messages", "custom"],
                     )
                 ) as graph_stream:
-                    
                     async for mode, item in graph_stream:
-
                         if mode == "custom":
-
                             if not isinstance(item, dict):
                                 continue
                             event_type = item.get("type")
@@ -424,9 +398,7 @@ async def chat_stream(
                             yield _sse({"type": "chunk", "content": content})
                         elif isinstance(content, list) and content:
                             text = "".join(
-                                part.get("text", "")
-                                for part in content
-                                if isinstance(part, dict)
+                                part.get("text", "") for part in content if isinstance(part, dict)
                             )
                             if text:
                                 current_parts.append(text)
@@ -437,13 +409,15 @@ async def chat_stream(
                     if not answer.strip():
                         await db_session.rollback()
 
-                        yield _sse({
-                            "type": "error",
-                            "message": (
-                                "The agent returned an empty response. "
-                                "Retry this turn using the same turn_id."
-                            ),
-                        })
+                        yield _sse(
+                            {
+                                "type": "error",
+                                "message": (
+                                    "The agent returned an empty response. "
+                                    "Retry this turn using the same turn_id."
+                                ),
+                            }
+                        )
                         yield "data: [DONE]\n\n"
                         return
 
@@ -455,13 +429,15 @@ async def chat_stream(
                         sources=collected_sources,
                     )
 
-                    session.updated_at = datetime.now(timezone.utc)
+                    session.updated_at = datetime.now(UTC)
                     await db_session.commit()
 
-                    yield _sse({
-                        "type": "done",
-                        "session_id": str(session_uuid),
-                    })
+                    yield _sse(
+                        {
+                            "type": "done",
+                            "session_id": str(session_uuid),
+                        }
+                    )
                     yield "data: [DONE]\n\n"
 
             except asyncio.CancelledError:
@@ -478,16 +454,18 @@ async def chat_stream(
             except GraphRecursionError:
                 await db_session.rollback()
 
-                yield _sse({
-                    "type": "error",
-                    "message": (
-                        "The agent reached its execution-step limit. "
-                        "Retry this turn to resume the unfinished execution."
-                    ),
-                })
+                yield _sse(
+                    {
+                        "type": "error",
+                        "message": (
+                            "The agent reached its execution-step limit. "
+                            "Retry this turn to resume the unfinished execution."
+                        ),
+                    }
+                )
 
                 yield "data: [DONE]\n\n"
-                
+
             except Exception as e:
                 await db_session.rollback()
                 yield _sse(
@@ -497,7 +475,7 @@ async def chat_stream(
 
             finally:
                 session_lock.release()
-            
+
         response = StreamingResponse(
             sse_generator(),
             media_type="text/event-stream",
@@ -513,7 +491,7 @@ async def chat_stream(
 
     finally:
         if not lock_transferred_to_stream:
-            session_lock.release()       
+            session_lock.release()
 
 
 @router.post(
@@ -531,7 +509,7 @@ async def create_session(
     session = ChatSession(
         user_id=current_user.id,
         title=payload.title or "New Chat",
-        )
+    )
     db.add(session)
     await db.commit()
     await db.refresh(session)
@@ -552,8 +530,7 @@ async def rename_session(
 ) -> ChatSession:
     """Renames a chat session."""
     result = await db.execute(
-        select(ChatSession)
-        .where(
+        select(ChatSession).where(
             ChatSession.id == session_id,
             ChatSession.user_id == current_user.id,
         )
@@ -566,7 +543,7 @@ async def rename_session(
         )
 
     session.title = payload.title
-    session.updated_at = datetime.now(timezone.utc)
+    session.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(session)
     return session
@@ -608,8 +585,7 @@ async def get_session_history(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(ChatSession)
-        .where(
+        select(ChatSession).where(
             ChatSession.id == session_id,
             ChatSession.user_id == current_user.id,
         )
@@ -660,10 +636,8 @@ async def delete_session(
 
     async with lock:
         result = await db.execute(
-            select(ChatSession)
-            .where(
-                ChatSession.id == session_id,
-                ChatSession.user_id == current_user.id
+            select(ChatSession).where(
+                ChatSession.id == session_id, ChatSession.user_id == current_user.id
             )
         )
 
@@ -680,5 +654,3 @@ async def delete_session(
 
         await db.delete(session)
         await db.commit()
-
-    return None

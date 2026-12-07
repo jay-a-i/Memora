@@ -1,16 +1,15 @@
 import json
 import logging
 
-from langchain_openai import ChatOpenAI
-from langgraph.graph import StateGraph, START, END
-from langgraph.runtime import Runtime
 from langchain_core.messages import SystemMessage, ToolMessage, trim_messages
-
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from sqlalchemy.exc import SQLAlchemyError
 
-from agent import AgentContext, AgentState, AGENT_SYSTEM_PROMPT
-from core import settings, client_message
-from tools import tool_schemas, TOOLS_MAP
+from agent import AGENT_SYSTEM_PROMPT, AgentContext, AgentState
+from core import client_message, settings
+from tools import TOOLS_MAP, tool_schemas
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +21,8 @@ llm = ChatOpenAI(
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
-    parallel_tool_calls=settings.PARALLEL_TOOL_CALL)
+    parallel_tool_calls=settings.PARALLEL_TOOL_CALL,
+)
 
 
 def get_llm():
@@ -46,6 +46,7 @@ def _session_of(runtime: Runtime | None):
         return context.get("db_session")
     return getattr(context, "db_session", None)
 
+
 def _user_id_of(runtime: Runtime | None):
     """Pulls out the request's user_id out of the (unserialized) run context"""
     if runtime is None:
@@ -67,7 +68,7 @@ async def llm_node(state: AgentState, runtime: Runtime):
     messages = [
         SystemMessage(content=AGENT_SYSTEM_PROMPT),
         *list(state["messages"]),
-        ]
+    ]
 
     _messages = trim_messages(
         messages,
@@ -75,9 +76,9 @@ async def llm_node(state: AgentState, runtime: Runtime):
         token_counter="approximate",
         strategy="last",
         start_on="human",
-        include_system=True
+        include_system=True,
     )
-    
+
     response = await llm.ainvoke(_messages)
 
     return {
@@ -95,7 +96,7 @@ def decision(state: AgentState):
     wants_tools = bool(getattr(last_message, "tool_calls", None))
     if not wants_tools:
         return END
-    
+
     return "tools"
 
 
@@ -118,23 +119,18 @@ async def tool_executor(state: AgentState, runtime: Runtime):
         tool_args = tool_call.get("args") or {}
         tool_call_id = tool_call.get("id") or f"call_{tool_name}"
 
-        writer(
-            {
-                "type": "tool_start", "name": tool_name,
-                "status": f"Running {tool_name}..."
-            }
-        )
+        writer({"type": "tool_start", "name": tool_name, "status": f"Running {tool_name}..."})
 
         if user_id is None:
             logger.error("Tool %s called without a user context", tool_name)
-            formatted_result = json.dumps(
-                {"error": "User context is missing. Cannot run tools."}
+            formatted_result = json.dumps({"error": "User context is missing. Cannot run tools."})
+            tool_responses.append(
+                ToolMessage(
+                    content=formatted_result,
+                    tool_call_id=tool_call_id,
+                    name=tool_name,
+                )
             )
-            tool_responses.append(ToolMessage(
-                content=formatted_result,
-                tool_call_id=tool_call_id,
-                name=tool_name,
-            ))
             writer({"type": "tool_end", "name": tool_name})
             continue
 
@@ -143,12 +139,8 @@ async def tool_executor(state: AgentState, runtime: Runtime):
 
             if not tool_function:
                 raise ValueError(f"Tool {tool_name} not found in registry.")
-            
-            raw_result = await tool_function(
-                **tool_args, 
-                db_session=db_session,
-                user_id=user_id
-            )
+
+            raw_result = await tool_function(**tool_args, db_session=db_session, user_id=user_id)
 
             if tool_name == "hybrid_search":
                 sources = []
@@ -165,20 +157,24 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                         if not document_id or not label:
                             continue
 
-                        sources.append({
-                            "label": label,
-                            "filename": label,
-                            "document_id": document_id,
-                            "chunk": row.get("chunk_index"),
-                            "score": row.get("relevance_score"),
-                            "snippet": str(row.get("content", ""))[:300],
-                        })
+                        sources.append(
+                            {
+                                "label": label,
+                                "filename": label,
+                                "document_id": document_id,
+                                "chunk": row.get("chunk_index"),
+                                "score": row.get("relevance_score"),
+                                "snippet": str(row.get("content", ""))[:300],
+                            }
+                        )
 
                 if sources:
-                    writer({
-                        "type": "sources",
-                        "sources": sources,
-                    })
+                    writer(
+                        {
+                            "type": "sources",
+                            "sources": sources,
+                        }
+                    )
 
             formatted_result = json.dumps(raw_result, default=str)
 
@@ -198,21 +194,15 @@ async def tool_executor(state: AgentState, runtime: Runtime):
             )
 
         tool_message = ToolMessage(
-            content=formatted_result,
-            tool_call_id=tool_call_id,
-            name=tool_name
+            content=formatted_result, tool_call_id=tool_call_id, name=tool_name
         )
         tool_responses.append(tool_message)
 
-        writer(
-            {
-                "type": "tool_end", "name": tool_name
-            }
-        )
+        writer({"type": "tool_end", "name": tool_name})
 
     return {
         "messages": tool_responses,
-        }
+    }
 
 
 """ Below is the Core Agentic Loop """
@@ -225,14 +215,7 @@ workflow.add_node("tools", tool_executor)
 workflow.add_edge(START, "agent")
 
 # Routing based on the LLM's output.
-workflow.add_conditional_edges(
-    "agent",
-    decision,
-    {
-        "tools": "tools",
-        END: END
-    }
-)
+workflow.add_conditional_edges("agent", decision, {"tools": "tools", END: END})
 workflow.add_edge("tools", "agent")
 
 """

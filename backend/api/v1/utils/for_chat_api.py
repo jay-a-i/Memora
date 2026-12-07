@@ -1,10 +1,10 @@
-import json
 import asyncio
-from typing import Any
+import json
+from typing import Any, Self
 
 from langchain_core.messages import (
-    HumanMessage, 
     AIMessage,
+    HumanMessage,
 )
 
 
@@ -12,10 +12,8 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-
 def thread_id_for(session_id: Any) -> str:
     return str(session_id)
-
 
 
 def _content_as_text(content: object) -> str:
@@ -23,13 +21,8 @@ def _content_as_text(content: object) -> str:
         return content
 
     if isinstance(content, list):
-        return "".join(
-            part.get("text", "")
-            for part in content
-            if isinstance(part, dict)
-        )
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
     return ""
-
 
 
 def _checkpoint_answer_for_turn(
@@ -46,8 +39,7 @@ def _checkpoint_answer_for_turn(
         (
             index
             for index, message in enumerate(messages)
-            if isinstance(message, HumanMessage)
-            and message.id == turn_id
+            if isinstance(message, HumanMessage) and message.id == turn_id
         ),
         None,
     )
@@ -63,14 +55,10 @@ def _checkpoint_answer_for_turn(
             end_index = index
             break
 
-    turn_messages = messages[turn_index + 1:end_index]
+    turn_messages = messages[turn_index + 1 : end_index]
 
     last_assistant_message = next(
-        (
-            message
-            for message in reversed(turn_messages)
-            if isinstance(message, AIMessage)
-        ),
+        (message for message in reversed(turn_messages) if isinstance(message, AIMessage)),
         None,
     )
 
@@ -86,7 +74,6 @@ def _checkpoint_answer_for_turn(
     return answer or None
 
 
-
 def _source_key(source: dict) -> tuple:
     """
     Stable identity for a retrieved source.
@@ -100,7 +87,6 @@ def _source_key(source: dict) -> tuple:
         document_id if document_id else source.get("label"),
         source.get("chunk"),
     )
-
 
 
 def _merge_sources(collected: list[dict], incoming: object) -> list[dict]:
@@ -122,18 +108,68 @@ def _merge_sources(collected: list[dict], incoming: object) -> list[dict]:
     return collected
 
 
-    
-_session_locks: dict[str, asyncio.Lock] = {}
-def get_session_lock(session_id: str) -> asyncio.Lock:
+_session_locks: dict[str, "SessionLock"] = {}
+
+
+class SessionLock:
+    """Per-session lock with reference-counted cleanup.
+
+    A registry entry is removed only after the last holder *and* waiter has
+    released its reference, so a lock is never discarded while it protects a
+    streaming response or while another request is queued on it.
+    """
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        try:
+            await self._lock.acquire()
+        except BaseException:
+            # Cancelled while waiting: drop the reference taken by the getter.
+            self._release_reference()
+            raise
+
+    def release(self) -> None:
+        self._lock.release()
+        self._release_reference()
+
+    async def __aenter__(self) -> Self:
+        await self._lock.acquire()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        self.release()
+
+    def _release_reference(self) -> None:
+        refs = _session_lock_refs.get(self.key, 0) - 1
+        if refs > 0:
+            _session_lock_refs[self.key] = refs
+            return
+
+        _session_lock_refs.pop(self.key, None)
+        if _session_locks.get(self.key) is self:
+            _session_locks.pop(self.key, None)
+
+
+# Mirrors _session_locks while a lock has at least one holder or waiter.
+_session_lock_refs: dict[str, int] = {}
+
+
+def get_session_lock(session_id: str) -> SessionLock:
     """
     Return the lock associated with one conversation.
 
-    This coordinates requests within one backend process.
+    This coordinates requests within one backend process. Callers must call
+    ``release()`` exactly once for every successful ``get_session_lock``
+    (``async with`` does this automatically).
     """
     lock = _session_locks.get(session_id)
 
     if lock is None:
-        lock = asyncio.Lock()
+        lock = SessionLock(session_id)
         _session_locks[session_id] = lock
 
+    _session_lock_refs[session_id] = _session_lock_refs.get(session_id, 0) + 1
     return lock

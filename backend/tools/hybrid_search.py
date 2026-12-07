@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 TOP_K = 5
 CANDIDATES = 20
-RRF_K = 60 
+RRF_K = 60
 
 HYBRID_SEARCH_SCHEMA = {
     "type": "function",
@@ -26,7 +26,7 @@ HYBRID_SEARCH_SCHEMA = {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The search query to look for in the database."
+                    "description": "The search query to look for in the database.",
                 }
             },
             "required": ["query"],
@@ -80,17 +80,17 @@ HYBRID_SEARCH_SQL = text(
 
 
 async def execute_hybrid_search(
-    query: str, 
-    db_session=None, 
-    user_id=None, 
+    query: str,
+    db_session=None,
+    user_id=None,
     **kwargs,
 ) -> list:
     if db_session is None:
         return [{"error": "Database session missing. Cannot perform search."}]
-    
-    if user_id is None:                                                
+
+    if user_id is None:
         return [{"error": "User context missing. Cannot perform search."}]
-    
+
     if not query or not query.strip():
         return [{"error": "Search query was empty."}]
 
@@ -102,7 +102,7 @@ async def execute_hybrid_search(
             {
                 "vector": str(query_vector),
                 "query": query,
-                "user_id":    str(user_id),
+                "user_id": str(user_id),
                 "candidates": CANDIDATES,
                 "top_k": TOP_K,
             },

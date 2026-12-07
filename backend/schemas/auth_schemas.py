@@ -1,15 +1,16 @@
-from typing import Literal, Self
 from datetime import datetime
+from typing import Literal, Self
 from uuid import UUID
+
 from pydantic import (
     BaseModel,
+    ConfigDict,
     EmailStr,
     Field,
     SecretStr,
     TypeAdapter,
     field_validator,
     model_validator,
-    ConfigDict
 )
 
 _EMAIL = TypeAdapter(EmailStr)
@@ -50,7 +51,6 @@ class SignUpRequest(BaseModel):
         max_length=255,
         description="a valid email address",
         examples=["memora@example.com"],
-
     )
     password: SecretStr = Field(
         ...,
@@ -85,16 +85,13 @@ class UserMetadata(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: Literal["bearer"] | None = "bearer"
-    expires_in: int
-
-    model_config = ConfigDict(from_attributes=True)
-
-
 class UserResponse(BaseModel):
-    access_token: TokenResponse
+    """Response for signup and login.
+
+    The session token travels only in the HttpOnly cookie set by the same
+    response. It is deliberately absent from this JSON body.
+    """
+
     user_metadata: UserMetadata
 
 

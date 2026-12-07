@@ -10,8 +10,9 @@ import { useAuth } from '../auth/AuthContext';
 type VerificationState = 'verifying' | 'success' | 'error';
 
 export function VerifyEmailPage() {
-  const [params] = useSearchParams();
-  const token = params.get('token');
+  const [params, setParams] = useSearchParams();
+  // Capture the token once; the effect below removes it from the visible URL.
+  const token = useRef(params.get('token')).current;
   const navigate = useNavigate();
   const { status, verifyEmail, refreshUser } = useAuth();
 
@@ -22,6 +23,13 @@ export function VerifyEmailPage() {
   const [message, setMessage] = useState(
     token ? '' : 'This verification link is missing its token.',
   );
+
+  useEffect(() => {
+    if (!params.has('token')) return;
+    const next = new URLSearchParams(params);
+    next.delete('token');
+    setParams(next, { replace: true });
+  }, [params, setParams]);
 
   useEffect(() => {
     if (started.current) return;

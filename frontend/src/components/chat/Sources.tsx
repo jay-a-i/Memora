@@ -3,13 +3,13 @@ import { IconChevron, IconDocument } from '../ui/Icon';
 import type { RetrievalSource } from '../../types/api';
 
 /**
- * Document sources for one completed assistant answer.
+ * Document sources for one assistant answer.
  *
- * Rendered only after the assistant has finished responding. A compact
- * single-line bar expands into a scrollable metadata card. It never renders
- * when the turn produced no sources. Every value shown comes from the
- * backend; missing fields are simply omitted. Snippets are intentionally not
- * displayed -- this card shows attribution metadata only.
+ * The compact bar appears as soon as the first source arrives and can be
+ * expanded while the answer is still streaming. It never renders when the turn
+ * produced no sources. Every value shown comes from the backend; missing
+ * fields are omitted. Expanded entries include the retrieved snippet as plain
+ * text, never as HTML.
  */
 
 interface SourcesProps {
@@ -85,6 +85,12 @@ export function Sources({ sources }: SourcesProps) {
                       {detail && (
                         <p className="mt-1 break-words text-[11px] text-ink-muted">
                           {detail}
+                        </p>
+                      )}
+
+                      {source.snippet && (
+                        <p className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded border border-line/60 bg-app px-2 py-1.5 text-[11px] leading-relaxed text-ink-soft scrollbar-thin">
+                          {source.snippet}
                         </p>
                       )}
                     </div>

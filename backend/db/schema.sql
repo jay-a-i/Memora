@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 -- auth_tokens
 -- ============================================================
 
-CREATE TABLE If NOT EXISTS auth_tokens (
+CREATE TABLE IF NOT EXISTS auth_tokens (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     purpose             VARCHAR(50) NOT NULL,
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     content      TEXT NOT NULL,
     chunk_index  INT NOT NULL,
     metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
-    embedding    vector(1536),
+    embedding    vector(1536),  -- must match settings.EMBEDDING_DIMENSIONS
     fts_content  TSVECTOR GENERATED ALWAYS AS (
         to_tsvector('english', content)
     ) STORED,
@@ -129,11 +129,11 @@ CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id
 
 
 -- Auth Tokens
-CREATE UNIQUE INDEX uq_auth_tokens_live
+CREATE UNIQUE INDEX IF NOT EXISTS uq_auth_tokens_live
     ON auth_tokens (user_id, purpose)
     WHERE used_at IS NULL;
 
-CREATE INDEX idx_auth_tokens_expires
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires
     ON auth_tokens (expires_at);
 
 

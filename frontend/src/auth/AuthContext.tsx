@@ -21,11 +21,13 @@ import {
 } from '../api/auth';
 import type { UserMetadataDto } from '../types/api';
 
-export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'unavailable';
 
 export interface AuthContextValue {
   status: AuthStatus;
   user: UserMetadataDto | null;
+  /** Explanation shown when the authentication service cannot be reached. */
+  authError: string | null;
   login: (usernameOrEmail: string, password: string) => Promise<void>;
   signup: (username: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -34,6 +36,8 @@ export interface AuthContextValue {
   resendVerification: () => Promise<string>;
   verifyEmail: (token: string) => Promise<string>;
   refreshUser: () => Promise<void>;
+  /** Retries the initial /auth/me check without discarding a possible session. */
+  retryAuth: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -60,6 +64,7 @@ function clearAccountScopedState(): void {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<UserMetadataDto | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -74,33 +79,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!mounted.current) return;
       clearAccountScopedState();
       setUser(null);
+      setAuthError(null);
       setStatus('unauthenticated');
     });
     return () => setUnauthorizedHandler(null);
   }, []);
 
-  useEffect(() => {
-    let active = true;
+  /**
+   * Resolves the cookie into a user.
+   *
+   * Only HTTP 401 proves the session is invalid. A network failure or a 5xx
+   * leaves the cookie untouched, so it must surface as an unavailable-service
+   * state with a retry action instead of redirecting to the sign-in screen.
+   */
+  const initializeAuth = useCallback(async () => {
+    setStatus('loading');
+    setAuthError(null);
 
-    getCurrentUser()
-      .then((current) => {
-        if (!active) return;
-        setUser(current);
-        setStatus('authenticated');
-      })
-      .catch(() => {
-        if (!active) return;
-        // A network failure is not proof of an invalid session, but the only
-        // actionable state is the sign-in screen, which surfaces the reason
-        // when the user tries to sign in.
+    try {
+      const current = await getCurrentUser();
+      if (!mounted.current) return;
+      setUser(current);
+      setStatus('authenticated');
+    } catch (cause) {
+      if (!mounted.current) return;
+
+      if (cause instanceof ApiError && cause.status === 401) {
+        clearAccountScopedState();
         setUser(null);
         setStatus('unauthenticated');
-      });
+        return;
+      }
 
-    return () => {
-      active = false;
-    };
+      setUser(null);
+      setAuthError(
+        cause instanceof ApiError
+          ? cause.message
+          : 'Could not verify your session. The service may be temporarily unavailable.',
+      );
+      setStatus('unavailable');
+    }
   }, []);
+
+  useEffect(() => {
+    void initializeAuth();
+  }, [initializeAuth]);
+
+  const retryAuth = useCallback(async () => {
+    await initializeAuth();
+  }, [initializeAuth]);
 
   const adoptSession = useCallback((current: UserMetadataDto) => {
     clearAccountScopedState();
@@ -185,6 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       status,
       user,
+      authError,
       login,
       signup,
       logout,
@@ -193,10 +221,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resendVerification,
       verifyEmail,
       refreshUser,
+      retryAuth,
     }),
     [
       status,
       user,
+      authError,
       login,
       signup,
       logout,
@@ -205,6 +235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resendVerification,
       verifyEmail,
       refreshUser,
+      retryAuth,
     ],
   );
 

@@ -1,9 +1,8 @@
 import logging
-from typing import List
 
 import cohere
 
-from core import settings, EmbeddingError
+from core import EmbeddingError, settings
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +11,7 @@ EMBEDDING_MODEL = settings.EMBEDDING_MODEL
 cohere_client = cohere.AsyncClientV2(api_key=settings.COHERE_API_KEY)
 
 
-def _validate(vectors: List[List[float]], expected: int) -> None:
+def _validate(vectors: list[list[float]], expected: int) -> None:
     """
     Fails loudly when a vector's width disagrees with the database column.
 
@@ -33,9 +32,9 @@ def _validate(vectors: List[List[float]], expected: int) -> None:
 
 
 async def embed_documents(
-    texts: List[str],
+    texts: list[str],
     batch_size: int | None = None,
-) -> List[List[float]]:
+) -> list[list[float]]:
     """
     Asynchronously generates dense vector embeddings for a list of text strings in API batches.
 
@@ -63,7 +62,7 @@ async def embed_documents(
     total_chunks = len(texts)
     batches = (total_chunks + effective_batch_size - 1) // effective_batch_size
 
-    all_embeddings: List[List[float]] = []
+    all_embeddings: list[list[float]] = []
     for i in range(0, total_chunks, effective_batch_size):
         batch = texts[i : i + effective_batch_size]
         batch_num = (i // effective_batch_size) + 1
@@ -87,7 +86,7 @@ async def embed_documents(
     return all_embeddings
 
 
-async def embed_query(query: str) -> List[float]:
+async def embed_query(query: str) -> list[float]:
     """
     Asynchronously generates a dense vector embedding for the query text.
 
@@ -115,8 +114,6 @@ async def embed_query(query: str) -> List[float]:
         )
         vector = response.embeddings.float_
     except Exception as e:
-        raise EmbeddingError(
-            f"Embedding request failed using '{EMBEDDING_MODEL}': {e}"
-        ) from e
+        raise EmbeddingError(f"Embedding request failed using '{EMBEDDING_MODEL}': {e}") from e
     _validate(vector, settings.EMBEDDING_DIMENSIONS)
     return vector[0]

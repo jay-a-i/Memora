@@ -1,21 +1,22 @@
+import asyncio
 import logging
 import sys
-import uvicorn
-import asyncio
 from contextlib import asynccontextmanager
 
+import uvicorn
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-
+from limits.errors import StorageError
+from redis.exceptions import RedisError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from agent import checkpointer_manager, get_graph
 from api import router
-from core import settings, limiter
-from db import engine, check_db_health
-
+from core import limiter, settings
+from core.security import TrustedOriginMiddleware
+from db import check_db_health, engine
 from schemas import HealthCheckResponse
 
 log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
@@ -24,10 +25,7 @@ file_handler = logging.FileHandler(filename="app_logs.log", mode="a", encoding="
 console_handler.setFormatter(log_format)
 file_handler.setFormatter(log_format)
 
-logging.basicConfig(
-    level=logging.INFO,
-    handlers=[console_handler, file_handler]
-)
+logging.basicConfig(level=logging.INFO, handlers=[console_handler, file_handler])
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +36,7 @@ async def lifespan(app: FastAPI):
         saver = await checkpointer_manager.start()
 
         if saver is None:
-            raise RuntimeError(
-                "PostgreSQL checkpointer initialization failed."
-            )
+            raise RuntimeError("PostgreSQL checkpointer initialization failed.")
 
         app.state.checkpointer = saver
         app.state.graph = get_graph(saver)
@@ -65,6 +61,31 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+
+async def _rate_limit_storage_unavailable_handler(
+    request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    """Turn a Redis/limits outage into a retryable 503, never a 429 or a bypass."""
+    logger.error(
+        "Rate-limit storage unavailable on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Rate limiting is temporarily unavailable. Please try again shortly."},
+        headers={"Retry-After": "5"},
+    )
+
+
+app.add_exception_handler(StorageError, _rate_limit_storage_unavailable_handler)
+app.add_exception_handler(RedisError, _rate_limit_storage_unavailable_handler)
+
+# Registered before CORS so CORS remains the outer middleware and still adds
+# its headers to a rejected response.
+app.add_middleware(TrustedOriginMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -120,13 +141,13 @@ def run_server():
         host="127.0.0.1",
         port=8000,
         loop="asyncio",
+        proxy_headers=True,
+        forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
     )
     server = uvicorn.Server(config)
 
     if sys.platform == "win32":
-        with asyncio.Runner(
-            loop_factory=asyncio.SelectorEventLoop
-        ) as runner:
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
             try:
                 runner.run(server.serve())
             except (KeyboardInterrupt, asyncio.CancelledError):
@@ -136,6 +157,7 @@ def run_server():
             server.run()
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
+
 
 if __name__ == "__main__":
     run_server()

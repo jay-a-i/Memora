@@ -2,9 +2,8 @@ import logging
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-
-from psycopg_pool import AsyncConnectionPool
 from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from core import settings
 
@@ -25,7 +24,6 @@ def psycopg_dsn(database_url: str) -> str:
     return database_url
 
 
-
 class CheckpointerManager:
     def __init__(self) -> None:
         self._pool: AsyncConnectionPool | None = None
@@ -40,7 +38,7 @@ class CheckpointerManager:
             return self._saver
 
         pool: AsyncConnectionPool | None = None
-        
+
         try:
             dsn = psycopg_dsn(settings.DATABASE_URL)
 
@@ -53,29 +51,23 @@ class CheckpointerManager:
                 kwargs={
                     "autocommit": True,
                     "row_factory": dict_row,
-                    },
+                },
             )
 
-            await pool.open(
-                wait=True, 
-                timeout=settings.CHECKPOINTER_TIMEOUT
-            )
+            await pool.open(wait=True, timeout=settings.CHECKPOINTER_TIMEOUT)
 
             serde = JsonPlusSerializer(
                 allowed_json_modules=[],
                 allowed_msgpack_modules=None,
             )
 
-            saver = AsyncPostgresSaver(
-                conn=pool,
-                serde=serde
-            )
+            saver = AsyncPostgresSaver(conn=pool, serde=serde)
             await saver.setup()
 
             self._pool = pool
             self._saver = saver
             return saver
-     
+
         except Exception:
             logger.exception("Failed to initialize the LangGraph Postgres checkpointer.")
 
@@ -89,6 +81,7 @@ class CheckpointerManager:
             self._saver = None
 
         return None
+
     async def stop(self) -> None:
         """Closes the pool. Safe to call when startup failed or never ran."""
         if self._pool is not None:

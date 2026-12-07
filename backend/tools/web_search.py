@@ -3,7 +3,7 @@ import logging
 
 from tavily import TavilyClient
 
-from core import settings, client_message
+from core import client_message, settings
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ WEB_SEARCH_SCHEMA = {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The specific keyword-based search query."
+                    "description": "The specific keyword-based search query.",
                 }
             },
             "required": ["query"],
@@ -30,9 +30,7 @@ WEB_SEARCH_SCHEMA = {
     },
 }
 
-tavily_client = (
-    TavilyClient(api_key=settings.TAVILY_API_KEY) if settings.TAVILY_API_KEY else None
-)
+tavily_client = TavilyClient(api_key=settings.TAVILY_API_KEY) if settings.TAVILY_API_KEY else None
 
 MAX_RESULTS = 5
 MAX_CONTENT_CHARS = 1500  # Raw page text is truncated to bound context growth.

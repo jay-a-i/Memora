@@ -1,8 +1,9 @@
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Any, Dict
+from typing import Any
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict, AliasChoices
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class DocumentStatus(str, Enum):
@@ -24,14 +25,14 @@ class DocumentResponse(BaseModel):
     filename: str
     file_type: str
     status: DocumentStatus
-    error_message: Optional[str] = None
+    error_message: str | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class DocumentListResponse(BaseModel):
-    documents: List[DocumentResponse]
+    documents: list[DocumentResponse]
     total: int
 
 

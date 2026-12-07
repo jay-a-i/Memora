@@ -5,6 +5,9 @@ node_modules/
 dist/
 dist-ssr/
 
+# TypeScript build outputs (should be ignored)
+*.tsbuildinfo
+
 # Local env files. Keep .env.example committed.
 .env
 .env.local

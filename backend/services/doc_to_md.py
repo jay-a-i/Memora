@@ -1,9 +1,11 @@
 import logging
 import os
+import re
 import shutil
+
 import docx
-from typing import Dict
-import pymupdf, pymupdf4llm
+import pymupdf
+import pymupdf4llm
 
 from core import settings
 
@@ -16,7 +18,7 @@ def _doc_to_md(
     image_dir: str = "temp_image_dir",
     batch_size: int = 50,
     extract_images: bool | None = None,
-) -> Dict[str, str] | None:
+) -> dict[str, str] | None:
     """Converts a PDF file into Markdown format in memory-efficient page batches.
 
     Args:
@@ -65,10 +67,7 @@ def _doc_to_md(
                     f.write(md_batch + "\n\n")
                     logger.info("Converted pages %s-%s", i, end_page - 1)
 
-        return {
-            "output_md": output_md,
-            "image_dir": image_dir
-        }
+        return {"output_md": output_md, "image_dir": image_dir}
 
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
@@ -78,12 +77,13 @@ def _doc_to_md(
 def _docx_to_md(
     file_path: str,
     output_md: str = "temp_output.md",
-) -> Dict[str, str] | None:
-    """Converts a .docx file to Markdown, preserving headings and lists.
+) -> dict[str, str] | None:
+    """Converts a .docx file to Markdown, preserving headings, lists and order.
 
     A .docx is a ZIP archive, so reading it as text would embed compressed
-    binary noise. This extracts the document body and maps Word's paragraph
-    styles onto Markdown headings.
+    binary noise. This walks the document body in order so paragraphs and
+    tables keep their original positions, and maps common Word paragraph
+    styles onto Markdown headings and list items.
 
     Args:
         file_path (str): Path to the source .docx file.
@@ -95,38 +95,19 @@ def _docx_to_md(
     try:
         document = docx.Document(file_path)
 
-        lines: list[str] = []
-        for para in document.paragraphs:
-            text = para.text.strip()
-            if not text:
-                lines.append("")
+        blocks: list[str] = []
+        for block in document.iter_inner_content():
+            if isinstance(block, docx.table.Table):
+                table = _docx_table_to_markdown(block)
+                if table:
+                    blocks.append(table)
                 continue
 
-            style = (para.style.name or "").lower() if para.style else ""
-            if style.startswith("heading"):
-                level = style.replace("heading", "").strip()
-                if level.isdigit() and 1 <= int(level) <= 6:
-                    lines.append(f"{'#' * int(level)} {text}")
-                    continue
+            paragraph = _docx_paragraph_to_markdown(block)
+            if paragraph:
+                blocks.append(paragraph)
 
-            lines.append(text)
-
-        for table in document.tables:
-            rows = [
-                [cell.text.strip() for cell in row.cells] for row in table.rows
-            ]
-            if not rows:
-                continue
-            lines.append("")
-            lines.append("| " + " | ".join(rows[0]) + " |")
-            lines.append("| " + " | ".join("---" for _ in rows[0]) + " |")
-            for row in rows[1:]:
-                lines.append("| " + " | ".join(row) + " |")
-            lines.append("")
-
-        markdown = "\n\n".join(
-            "\n".join(lines).split("\n\n\n")
-        ).strip()
+        markdown = "\n\n".join(blocks).strip()
 
         if not markdown:
             logger.error("No extractable text in %s", file_path)
@@ -140,3 +121,73 @@ def _docx_to_md(
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
         return None
+
+
+def _docx_style_name(paragraph) -> str:
+    style = getattr(paragraph, "style", None)
+    if style is None:
+        return ""
+    # Word exposes both the human-readable name and a stable style id.
+    return " ".join(
+        value
+        for value in (
+            getattr(style, "name", None),
+            getattr(style, "style_id", None),
+        )
+        if value
+    ).lower()
+
+
+def _docx_list_level(style: str, prefix: str) -> int:
+    """Extract the trailing level from styles like ``List Bullet 2``."""
+    match = re.search(rf"{re.escape(prefix)}\s*(\d+)", style)
+    if match:
+        return max(1, int(match.group(1)))
+    return 1
+
+
+_BULLET_STYLE = re.compile(r"list\s*bullet", re.IGNORECASE)
+_NUMBER_STYLE = re.compile(r"list\s*number", re.IGNORECASE)
+
+
+def _docx_paragraph_to_markdown(paragraph) -> str:
+    text = paragraph.text.strip()
+    if not text:
+        return ""
+
+    style = _docx_style_name(paragraph)
+
+    heading = re.match(r".*?heading\s*([1-6])\b", style)
+    if heading:
+        return f"{'#' * int(heading.group(1))} {text}"
+
+    bullet = _BULLET_STYLE.search(style)
+    if bullet:
+        level = _docx_list_level(style[bullet.start() :], "list bullet")
+        return f"{'  ' * (level - 1)}- {text}"
+
+    numbered = _NUMBER_STYLE.search(style)
+    if numbered:
+        level = _docx_list_level(style[numbered.start() :], "list number")
+        return f"{'  ' * (level - 1)}1. {text}"
+
+    return text
+
+
+def _docx_table_to_markdown(table) -> str:
+    rows = [
+        [cell.text.strip().replace("|", "\\|").replace("\n", " ") for cell in row.cells]
+        for row in table.rows
+    ]
+    if not rows:
+        return ""
+
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+
+    lines = [
+        "| " + " | ".join(rows[0]) + " |",
+        "| " + " | ".join("---" for _ in range(width)) + " |",
+    ]
+    lines.extend("| " + " | ".join(row) + " |" for row in rows[1:])
+    return "\n".join(lines)
