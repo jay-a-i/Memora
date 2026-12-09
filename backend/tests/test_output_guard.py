@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent.output_guard import (
+from tools import (
     ToolOutputStreamFilter,
     looks_like_tool_payload,
     sanitize_tool_output,

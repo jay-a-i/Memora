@@ -111,7 +111,7 @@ I'm currently restructuring the project's architecture and folder layout is in t
 - `metadata_filter` distinguishes `no_documents` (the account has no uploads) from `no_matches` (documents exist but the filters matched none) and from a real query failure.
 - The tool executor owns failure handling: a database error is rolled back once, converted into an explicit error envelope, and never reported as an empty result.
 - Internal sources carry document id, chunk index, filename and a snippet. Web sources carry the real page title and an HTTP(S) URL. Sources are accumulated, deduplicated, persisted with the assistant message, replayed from history, and recovered from checkpointed tool messages when a turn is resumed.
-- `agent/output_guard.py` is an application-level backstop: a leading raw tool payload is held back and replaced with a natural-language summary, and completed answers are sanitized before persistence.
+- `tools/output_guard.py` is an application-level backstop: a leading raw tool payload is held back and replaced with a natural-language summary, and completed answers are sanitized before persistence.
 
 ## Backend contract
 

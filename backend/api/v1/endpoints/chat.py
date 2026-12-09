@@ -16,7 +16,7 @@ from langgraph.errors import GraphRecursionError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.output_guard import ToolOutputStreamFilter, sanitize_tool_output
+from tools import ToolOutputStreamFilter, sanitize_tool_output
 from agent.state import AgentContext
 from api.v1.dependencies import (
     _claim_user_turn,
