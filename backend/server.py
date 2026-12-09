@@ -1,22 +1,31 @@
 import asyncio
 import logging
+import socket
 import sys
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from limits.errors import StorageError
 from redis.exceptions import RedisError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import SQLAlchemyError
 
 from agent import checkpointer_manager, get_graph
 from api import router
-from core import limiter, settings
+from api.v1.endpoints.health import build_readiness, liveness_payload
+from core import (
+    DATABASE_RETRY_AFTER_SECONDS,
+    DATABASE_UNAVAILABLE_MESSAGE,
+    classify_database_error,
+    limiter,
+    settings,
+)
 from core.security import TrustedOriginMiddleware
-from db import check_db_health, engine
+from db import engine
 from schemas import HealthCheckResponse
 
 log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
@@ -41,6 +50,14 @@ async def lifespan(app: FastAPI):
         app.state.checkpointer = saver
         app.state.graph = get_graph(saver)
 
+        logger.info(
+            "Database budget per process: API pool %s + overflow %s, "
+            "checkpointer pool %s, ingestion concurrency %s.",
+            settings.DB_POOL_SIZE,
+            settings.DB_MAX_OVERFLOW,
+            settings.CHECKPOINTER_POOL_SIZE,
+            settings.INGEST_CONCURRENCY,
+        )
         logger.info("Backend successfully started.")
 
         yield
@@ -83,6 +100,52 @@ async def _rate_limit_storage_unavailable_handler(
 app.add_exception_handler(StorageError, _rate_limit_storage_unavailable_handler)
 app.add_exception_handler(RedisError, _rate_limit_storage_unavailable_handler)
 
+
+async def _database_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Turn only genuine connectivity failures into a retryable 503.
+
+    This handler is registered for ``SQLAlchemyError`` so it also covers errors
+    raised while FastAPI is resolving ``get_current_session``, before an endpoint
+    body runs. Integrity, programming and data errors keep the generic 500
+    path: they are application failures, not a database outage.
+    """
+    category = classify_database_error(exc)
+
+    if category is None:
+        logger.error(
+            "Unhandled error on %s %s",
+            request.method,
+            request.url.path,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Please try again later."},
+        )
+
+    logger.warning(
+        "Database unavailable (%s) on %s %s",
+        category,
+        request.method,
+        request.url.path,
+        exc_info=exc,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": DATABASE_UNAVAILABLE_MESSAGE},
+        headers={"Retry-After": str(DATABASE_RETRY_AFTER_SECONDS)},
+    )
+
+
+# SQLAlchemyError covers wrapped driver failures and auth/dependency errors.
+# asyncpg's connect timeout, some socket failures and DNS resolution errors are
+# re-raised unwrapped, so they need their own registrations; otherwise they
+# would fall through to the Exception handler, which still sends 500.
+app.add_exception_handler(SQLAlchemyError, _database_error_handler)
+app.add_exception_handler(TimeoutError, _database_error_handler)
+app.add_exception_handler(ConnectionError, _database_error_handler)
+app.add_exception_handler(socket.gaierror, _database_error_handler)
+
 # Registered before CORS so CORS remains the outer middleware and still adds
 # its headers to a rejected response.
 app.add_middleware(TrustedOriginMiddleware)
@@ -106,20 +169,24 @@ async def root():
     }
 
 
-@app.get("/health", tags=["Health"], summary="Service and database health")
-async def health_root():
-    """Root-level health endpoint so external health checkers don't get 404s.
+@app.get(
+    "/health",
+    tags=["Health"],
+    summary="Service and database readiness",
+    response_model=HealthCheckResponse,
+)
+async def health_root(response: Response):
+    """Root-level readiness endpoint so external health checkers don't get 404s.
 
-    Mirrors /api/v1/health/ so load balancers and orchestrators can probe
-    either path.
+    Mirrors /api/v1/health/ and returns 503 when PostgreSQL is unavailable.
     """
-    db_info = await check_db_health()
-    healthy = db_info.get("status") == "healthy"
-    return HealthCheckResponse(
-        status="healthy" if healthy else "unhealthy",
-        database=db_info,
-        version=settings.BACKEND_VERSION,
-    )
+    return await build_readiness(response)
+
+
+@app.get("/health/live", tags=["Health"], summary="Process liveness")
+async def health_live() -> dict[str, str]:
+    """Liveness always succeeds while the process can answer requests."""
+    return liveness_payload()
 
 
 @app.exception_handler(Exception)
@@ -127,7 +194,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     """
     Returns a generic message instead of a stack trace, which would otherwise
     leak connection strings and file paths to API clients.
+
+    asyncpg's connect timeout is a bare ``TimeoutError`` that SQLAlchemy lets
+    pass through unwrapped, so a connectivity check belongs here too. The
+    classifier verifies the traceback before treating an arbitrary timeout as a
+    database incident.
     """
+    if classify_database_error(exc) is not None:
+        return await _database_error_handler(request, exc)
+
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

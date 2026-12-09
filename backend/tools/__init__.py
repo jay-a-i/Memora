@@ -5,7 +5,6 @@ from .results import empty, error, is_envelope, ok
 from .sources import build_sources, merge_sources, source_key, valid_http_url
 from .web_search import WEB_SEARCH_SCHEMA, execute_web_search
 
-# Exported list of schemas for LLM tool binding
 tool_schemas = [
     HYBRID_SEARCH_SCHEMA,
     DOC_INSPECTOR_SCHEMA,
@@ -13,7 +12,6 @@ tool_schemas = [
     WEB_SEARCH_SCHEMA,
 ]
 
-# Exported dictionary mapping tool names to their async execution functions
 TOOLS_MAP = {
     "hybrid_search": execute_hybrid_search,
     "doc_inspector": execute_doc_inspector,
@@ -21,10 +19,27 @@ TOOLS_MAP = {
     "web_search": execute_web_search,
 }
 
+
+_TOOL_LABELS = {
+    "hybrid_search": "Searching your documents…",
+    "doc_inspector": "Inspecting a document…",
+    "web_search": "Searching the web…",
+    "metadata_filter": "Checking your documents…",
+}
+
+_TOOL_ERROR_MESSAGES = {
+    "hybrid_search": "The document search could not be completed.",
+    "doc_inspector": "The document could not be inspected.",
+    "metadata_filter": "The document list could not be retrieved.",
+    "web_search": "The web search could not be completed.",
+}
+
 __all__ = [
     "DOC_INSPECTOR_SCHEMA",
     "HYBRID_SEARCH_SCHEMA",
     "METADATA_FILTER_SCHEMA",
+    "_TOOL_ERROR_MESSAGES",
+    "_TOOL_LABELS",
     "TOOLS_MAP",
     "WEB_SEARCH_SCHEMA",
     "build_sources",

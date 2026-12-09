@@ -388,7 +388,7 @@ async def delete_account(
             detail="Incorrect password.",
         )
 
-    logger.warning("Account deletion for user %s (%s)", user.id, user.email)
+    logger.warning("Account deletion requested for user %s", user.id)
 
     session_ids = (
         (await db.execute(select(ChatSession.id).where(ChatSession.user_id == user.id)))

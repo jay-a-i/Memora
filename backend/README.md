@@ -32,6 +32,7 @@ I'm currently restructuring the project's architecture and folder layout is in t
     ├── core/
     │   ├── __init__.py                      
     │   ├── config.py                        # Pydantic BaseSettings (keys, DB URL, settings for whole app)
+    │   ├── db_errors.py                     # Classification of database connectivity failures
     │   └── errors.py                        # Client-safe error messages
     │
     ├── db/
@@ -88,6 +89,21 @@ I'm currently restructuring the project's architecture and folder layout is in t
 - **Session locks** – reference‑counted `SessionLock` registry; both `acquire()` and `async with` drop the reference when a waiter is cancelled, and the lock is removed only after the last holder/waiter releases.
 - **Email verification & password reset** – dedicated endpoints with generic success messages; reset tokens are single-use and stripped from the URL.
 - **Error handling** – 401 for expired sessions, 403 for wrong deletion password, 503 for Redis/storage errors, 429 for rate limit exceeded.
+
+## Database resilience
+
+- **Connectivity failures return 503, not 500.** `core/db_errors.py` classifies genuine connection problems (`dns_resolution`, `connection_timeout`, `connection_refused`, `connection_lost`, `pool_checkout_timeout`, `server_unavailable`, `connection_limit`, `authentication_failed`) by inspecting the exception chain and, for wrapped errors, known message text. A registered `SQLAlchemyError` handler returns `503` with `Retry-After: 5` and a message that contains no host, port, driver or credential detail. Integrity, programming and data errors are application failures and remain `500`.
+- **Cancellation is not an outage.** `asyncio.CancelledError` is deliberately not classified. A disconnected client must not be logged as a database incident, and the cancellation must propagate so FastAPI can stop work. The one exception is asyncpg's own `TimeoutError`: its inner cause is a cancelled `getaddrinfo`, and the classifier inspects the traceback for the `_ensure_resolved`/`getaddrinfo` frames to report it as `dns_resolution_timeout`.
+- **Timeouts are explicit and short.** `DB_CONNECT_TIMEOUT` (asyncpg's TCP/DNS connect timeout, default 10s) is separate from `DB_POOL_TIMEOUT` (waiting for a pooled connection, default 10s). asyncpg's default connect timeout is 60s, which is why a DNS stall previously looked like a minute-long request hang. `DB_POOL_RECYCLE` and `DB_POOL_PRE_PING` keep stale provider connections from being handed out.
+- **Connection budget is per process.** The API pool (`DB_POOL_SIZE + DB_MAX_OVERFLOW`), the LangGraph checkpointer pool (`CHECKPOINTER_POOL_SIZE`) and the ingestion cap (`INGEST_CONCURRENCY`) are logged at startup. The example environment uses `10 + 5 + 5 = 20` connections; add this to the provider limit for every backend replica and leave headroom for migrations and administration.
+- **Liveness and readiness are separate.** `/health/live` and `/api/v1/health/live` answer as long as the process can serve requests and never touch PostgreSQL. `/health` and `/api/v1/health/` run `SELECT 1`, return `200` when it succeeds and `503` with a stable `reason` category when it fails. Both readiness paths share one implementation.
+
+## Ingestion lifecycle
+
+- **No session is held during slow work.** The pipeline opens one short session to read the document's filename, closes it, then performs PDF/DOCX conversion, chunking and Cohere embedding with no database session open. A second short session re-checks that the document still exists and performs the write. A deleted document is therefore not resurrected by a late ingestion, and an embedding call cannot occupy a PostgreSQL connection.
+- **Chunk replacement is atomic.** Old chunks are deleted, new rows are inserted in batches, and the document is marked `COMPLETED` in the same transaction. Any failure rolls back, so previously stored chunks and status survive. The failure handler then makes a best-effort separate update to mark the document `FAILED` with a client-safe message; if that update also fails, the original error is logged and the original pipeline result is retained.
+- **Cleanup always runs.** The upload, converted Markdown and extracted image directory are removed on success, failure and cancellation. `asyncio.CancelledError` is re-raised after the best-effort status update; it is never converted into a normal "FAILED" return value.
+- **Concurrency is bounded per process.** `INGEST_CONCURRENCY` (default `2`, maximum `16`) caps simultaneous pipelines with a loop-safe semaphore. This is not a global queue: with multiple replicas the effective cap is replicas × the configured value. The default is deliberately conservative because conversion is CPU-heavy and Cohere applies its own rate limits. Embedding batching itself is unchanged (`EMBEDDING_BATCH_SIZE`); this change only limits how many pipelines call it at once.
 
 ## Tool results and sources
 

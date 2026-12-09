@@ -1,4 +1,0 @@
-{
-  "email": "<TEST_USERNAME>",
-  "password": "<TEST_PASSWORD>"
-}

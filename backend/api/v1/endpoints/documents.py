@@ -13,6 +13,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.v1.dependencies import get_current_user
@@ -109,6 +110,11 @@ async def upload_document(
     db.add(new_doc)
     try:
         await db.commit()
+    except SQLAlchemyError:
+        # Connectivity failures must reach the app-level handler so they become
+        # a retryable 503 rather than being rewritten as an opaque 500 here.
+        _discard_partial_upload(temp_file_path)
+        raise
     except Exception as e:
         # Without this the temp file survives a row that will never be created,
         # so the reverse ordering only moves the leak rather than removing it.

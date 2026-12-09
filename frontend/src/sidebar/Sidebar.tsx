@@ -168,8 +168,24 @@ export function Sidebar(props: SidebarProps) {
 
           {documentsError && (
             <div className="px-3 pb-2">
-              <Notice title="Unable to load documents" onRetry={onRetryDocuments}>
+              <Notice
+                title={
+                  documentsError.isAuthError
+                    ? 'Session expired'
+                    : documentsError.isNetworkError || documentsError.status >= 500
+                      ? 'Documents are temporarily unavailable'
+                      : 'Unable to load documents'
+                }
+                onRetry={documentsError.isAuthError ? undefined : onRetryDocuments}
+              >
                 {documentsError.message}
+                {(documentsError.isNetworkError ||
+                  documentsError.status === 429 ||
+                  documentsError.status >= 500) && (
+                  <span className="mt-1 block text-ink-muted">
+                    Retrying automatically. Your existing list is unchanged.
+                  </span>
+                )}
               </Notice>
             </div>
           )}
@@ -191,10 +207,17 @@ export function Sidebar(props: SidebarProps) {
                   <DocumentSkeleton />
                 </div>
               ) : documents.length === 0 ? (
-                <EmptyState
-                  title="No documents yet"
-                  description="Upload a file and Memora will index it so you can ask questions about it."
-                />
+                documentsError ? (
+                  <p className="px-4 pb-3 text-xs leading-relaxed text-ink-muted">
+                    The document list could not be loaded. Use “Try again” above;
+                    this is not an empty library.
+                  </p>
+                ) : (
+                  <EmptyState
+                    title="No documents yet"
+                    description="Upload a file and Memora will index it so you can ask questions about it."
+                  />
+                )
               ) : (
                 <ul role="list" className="space-y-0.5 px-2 pb-2">
                   {documents.map((document) => (

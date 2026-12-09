@@ -22,5 +22,11 @@ temp_image_dir/
 Thumbs.db
 
 
+#Local dev dirs
+TestDocs      
+#PDF, DOCX, txt Files to test application's feature    
+
+
 #Agent related
-AGENT.md
+PROMPT.md       
+#Contains prompt for coding agent to work on frontend part

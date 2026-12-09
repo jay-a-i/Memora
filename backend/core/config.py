@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     DB_ECHO: bool
     DB_POOL_SIZE: int = Field(gt=0)
     DB_MAX_OVERFLOW: int = Field(ge=-1)
+    # How long a request may wait for a pooled connection. This is not the
+    # TCP/DNS connect timeout, which is DB_CONNECT_TIMEOUT below.
+    DB_POOL_TIMEOUT: float = Field(default=10.0, gt=0)
+    # asyncpg refuses to wait longer than this to establish a connection,
+    # including DNS resolution. The asyncpg default is 60s, which made a DNS
+    # hiccup look like a one-minute hang. Fail fast and let the client retry.
+    DB_CONNECT_TIMEOUT: float = Field(default=10.0, gt=0)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=0)
+    DB_POOL_PRE_PING: bool = True
 
     # AuthEmail (SMTP = Simple Mail Transfer Protocol)
     SMTP_HOST: str
@@ -55,6 +64,10 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = Field(gt=0)
     CHUNK_OVERLAP: int = Field(ge=0)
     INGEST_BATCH_SIZE: int = Field(gt=0)
+    # Per-process cap on simultaneous ingestion pipelines. Conversion and
+    # embedding happen outside a database session, but each pipeline still
+    # uses CPU, memory and a Cohere request, so unbounded fan-out is unsafe.
+    INGEST_CONCURRENCY: int = Field(default=2, ge=1, le=16)
     UPLOAD_DIR: str
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool

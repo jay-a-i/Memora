@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 from sqlalchemy.exc import SQLAlchemyError
 
 from core import client_message, settings
-from tools import TOOLS_MAP, build_sources, is_envelope, tool_schemas
+from tools import _TOOL_ERROR_MESSAGES, _TOOL_LABELS, TOOLS_MAP, build_sources, is_envelope, tool_schemas
 from tools.results import NO_MATCHES, NOT_FOUND, empty, error as tool_error, ok
 
 from .output_guard import sanitize_tool_output
@@ -22,25 +22,13 @@ llm = ChatOpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=settings.OPENROUTER_API_KEY,
     streaming=True,
+    reasoning={"effort": "high", "summary": "auto"},
+    reasoning_effort="high"
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
     parallel_tool_calls=settings.PARALLEL_TOOL_CALL,
 )
-
-_TOOL_LABELS = {
-    "hybrid_search": "Searching your documents…",
-    "doc_inspector": "Inspecting a document…",
-    "web_search": "Searching the web…",
-    "metadata_filter": "Checking your documents…",
-}
-
-_TOOL_ERROR_MESSAGES = {
-    "hybrid_search": "The document search could not be completed.",
-    "doc_inspector": "The document could not be inspected.",
-    "metadata_filter": "The document list could not be retrieved.",
-    "web_search": "The web search could not be completed.",
-}
 
 
 def get_llm():
@@ -130,8 +118,6 @@ def _safe_tool_error(tool_name: str, exc: BaseException) -> str:
     """A client-safe failure sentence; the traceback stays in the log."""
     base = _TOOL_ERROR_MESSAGES.get(tool_name, "The tool could not be completed.")
     detail = client_message(exc)
-    # client_message collapses unknown failures to a generic sentence. Only
-    # append a detail that is actually informative and safe.
     if detail and not detail.startswith("An internal error occurred"):
         return f"{base} {detail}"
     return base
@@ -159,9 +145,6 @@ async def llm_node(state: AgentState, runtime: Runtime):
 
     response = await llm.ainvoke(_messages)
 
-    # A non-streaming caller (scripts, tests, checkpoint recovery) must never
-    # receive a raw tool payload as the final answer. The streaming endpoint
-    # applies the same guard to tokens before they reach the browser.
     if not getattr(response, "tool_calls", None):
         text = _content_as_text(response.content)
         cleaned = sanitize_tool_output(text)
@@ -212,8 +195,7 @@ async def tool_executor(state: AgentState, runtime: Runtime):
         tool_call_id = tool_call.get("id") or f"call_{tool_name}"
         label = _TOOL_LABELS.get(tool_name, tool_name.replace("_", " ").capitalize())
 
-        # The model must never be able to choose the identity or session used
-        # by a tool. Reserved arguments are supplied by the executor only.
+
         tool_args.pop("db_session", None)
         tool_args.pop("user_id", None)
 
@@ -270,7 +252,6 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                 document_id=tool_args.get("document_id"),
             )
         except Exception:
-            # A citation-shaping bug must not fail the answer itself.
             logger.exception("Could not build sources for tool %s", tool_name)
             sources = []
 

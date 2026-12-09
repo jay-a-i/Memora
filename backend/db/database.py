@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from core import client_message, settings
+from core import classify_database_error, client_message, settings
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +18,15 @@ engine = create_async_engine(
     echo=settings.DB_ECHO,
     pool_size=settings.DB_POOL_SIZE,
     max_overflow=settings.DB_MAX_OVERFLOW,
-    pool_pre_ping=True,
-    pool_recycle=1800,
+    pool_timeout=settings.DB_POOL_TIMEOUT,
+    pool_pre_ping=settings.DB_POOL_PRE_PING,
+    pool_recycle=settings.DB_POOL_RECYCLE,
+    connect_args={
+        # asyncpg's own connect timeout (default 60s). A DNS or TCP stall
+        # should surface quickly instead of hanging a request for a minute.
+        "timeout": settings.DB_CONNECT_TIMEOUT,
+        "server_settings": {"application_name": f"{settings.PROJECT_NAME}-api"},
+    },
 )
 
 
@@ -34,22 +41,36 @@ AsyncSessionLocal = async_sessionmaker(
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     Yields an active database session per request.
-    Automatically commits on success or rolls back if an exception occurs.
+
+    Commits on success and rolls back on failure. Cleanup is best effort: a
+    rollback or close that fails while the database is already unreachable must
+    not replace the original exception, because that is what lets the app-level
+    handler classify the real outage.
     """
     async with AsyncSessionLocal() as session:
         try:
             yield session
             await session.commit()
         except Exception:
-            await session.rollback()
+            try:
+                await session.rollback()
+            except Exception:
+                logger.warning("Database rollback failed during request cleanup", exc_info=True)
             raise
         finally:
-            await session.close()
+            try:
+                await session.close()
+            except Exception:
+                logger.warning("Database session close failed during request cleanup", exc_info=True)
 
 
-async def check_db_health(session: AsyncSession | None = None):
-    """
-    Pings the database with 'SELECT 1' to ensure the connection pool and engine are responsive.
+async def check_db_health(session: AsyncSession | None = None) -> dict[str, str]:
+    """Pings the database with ``SELECT 1``.
+
+    The returned ``reason`` is a stable category (for example
+    ``dns_resolution_timeout``) rather than driver text, so readiness logging
+    and monitoring can distinguish DNS, TCP, pool and authentication failures
+    without exposing a hostname or DSN.
     """
     stmt = text("SELECT 1")
     try:
@@ -60,9 +81,16 @@ async def check_db_health(session: AsyncSession | None = None):
                 await db.execute(stmt)
         return {"status": "healthy", "database": "connected"}
     except Exception as e:
-        logger.exception("Database health check failed")
-        return {
+        category = classify_database_error(e)
+        logger.warning(
+            "Database readiness check failed: %s",
+            category or type(e).__name__,
+        )
+        result = {
             "status": "unhealthy",
             "database": "disconnected",
             "error": client_message(e),
         }
+        if category is not None:
+            result["reason"] = category
+        return result

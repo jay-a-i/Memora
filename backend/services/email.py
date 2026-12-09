@@ -26,4 +26,6 @@ async def send_email(to: str, subject: str, html: str) -> None:
             timeout=10,
         )
     except Exception:
-        logger.exception("Failed to send email to %s", to)
+        # Do not log the recipient address; the subject is enough to find the
+        # failing flow without putting personal data in routine logs.
+        logger.exception("Failed to send %r email", subject)

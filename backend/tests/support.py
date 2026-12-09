@@ -45,6 +45,7 @@ class FakeDB:
         self.handler = handler or (lambda stmt: FakeResult())
         self.statements: list[Any] = []
         self.added: list[Any] = []
+        self.added_all: list[list[Any]] = []
         self.deleted: list[Any] = []
         self.commits = 0
         self.flushes = 0
@@ -55,6 +56,11 @@ class FakeDB:
     def add(self, obj: Any) -> None:
         self.events.append(("add", obj))
         self.added.append(obj)
+
+    def add_all(self, objs: list[Any]) -> None:
+        self.events.append(("add_all", objs))
+        self.added_all.append(objs)
+        self.added.extend(objs)
 
     async def delete(self, obj: Any) -> None:
         self.events.append(("delete", obj))

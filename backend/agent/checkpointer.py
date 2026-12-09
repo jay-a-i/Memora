@@ -51,6 +51,7 @@ class CheckpointerManager:
                 kwargs={
                     "autocommit": True,
                     "row_factory": dict_row,
+                    "application_name": f"{settings.PROJECT_NAME}-checkpointer",
                 },
             )
 
