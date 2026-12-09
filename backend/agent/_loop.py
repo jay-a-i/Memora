@@ -25,7 +25,6 @@ llm = ChatOpenAI(
     api_key=settings.OPENROUTER_API_KEY,
     streaming=True,
     reasoning={"effort": "high", "summary": "auto"},
-    reasoning_effort="high"
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
