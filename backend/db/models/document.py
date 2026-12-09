@@ -37,9 +37,28 @@ class Document(Base):
     )  # 'PROCESSING', 'COMPLETED', 'FAILED'
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+    )
+    # Identifies the worker that currently owns this PROCESSING row. Status
+    # changes are conditional on this id, so an old worker cannot overwrite a
+    # newer attempt after its lease has been recovered.
+    ingestion_attempt_id = Column(UUID(as_uuid=True), nullable=True)
+    # A live worker renews this deadline. Recovery only claims rows whose
+    # deadline has passed, so a healthy long-running conversion is not stolen.
+    ingestion_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("idx_documents_user_created", "user_id", text("created_at DESC")),
+        Index(
+            "idx_documents_processing_lease",
+            "status",
+            "ingestion_lease_expires_at",
+            postgresql_where=text("status = 'PROCESSING'"),
+        ),
         CheckConstraint(
             "status IN ('PROCESSING', 'COMPLETED', 'FAILED')", name="chk_documents_status"
         ),

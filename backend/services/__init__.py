@@ -2,11 +2,18 @@ from .chunking import chunk_text
 from .doc_to_md import _doc_to_md, _docx_to_md
 from .email import send_email
 from .embedding import embed_documents, embed_query
-from .ingestion import IngestionLimiter, ProcessFile, ingestion_limiter
+from .ingestion import (
+    IngestionLimiter,
+    ProcessFile,
+    StaleIngestionRecovery,
+    ingestion_limiter,
+    wait_for_cleanup_tasks,
+)
 
 __all__ = [
     "IngestionLimiter",
     "ProcessFile",
+    "StaleIngestionRecovery",
     "_doc_to_md",
     "_docx_to_md",
     "chunk_text",
@@ -14,4 +21,5 @@ __all__ = [
     "embed_query",
     "ingestion_limiter",
     "send_email",
+    "wait_for_cleanup_tasks",
 ]

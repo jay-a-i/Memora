@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS documents (
     status        VARCHAR(50) NOT NULL DEFAULT 'PROCESSING',
     error_message TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ingestion_attempt_id UUID,
+    ingestion_lease_expires_at TIMESTAMPTZ,
 
     CONSTRAINT chk_documents_status
         CHECK (status IN ('PROCESSING', 'COMPLETED', 'FAILED'))
@@ -150,6 +153,11 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session
 -- Documents
 CREATE INDEX IF NOT EXISTS idx_documents_user_created
     ON documents(user_id, created_at DESC);
+
+-- Stale PROCESSING recovery: partial index for expired-lease scans.
+CREATE INDEX IF NOT EXISTS idx_documents_processing_lease
+    ON documents(status, ingestion_lease_expires_at)
+    WHERE status = 'PROCESSING';
 
     
 -- Document chunks

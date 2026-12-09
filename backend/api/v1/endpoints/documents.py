@@ -100,12 +100,22 @@ async def upload_document(
             detail="Could not save file to disk.",
         ) from e
 
+    # The lease is created with the row. The background worker renews it while
+    # it is alive; if the process dies, recovery can safely claim the row after
+    # the lease expires. The attempt id fences every later status write.
+    attempt_id = uuid.uuid4()
     new_doc = Document(
         id=doc_id,
         user_id=current_user.id,
         filename=safe_name,
         file_type=file_ext.replace(".", ""),
         status=DocumentStatus.PROCESSING.value,
+        ingestion_attempt_id=attempt_id,
+        # Use the database clock so an application clock skew cannot create an
+        # already-expired (or far-future) lease. Heartbeats and recovery use the
+        # same clock.
+        ingestion_lease_expires_at=func.now()
+        + func.make_interval(0, 0, 0, 0, 0, 0, settings.INGEST_LEASE_SECONDS),
     )
     db.add(new_doc)
     try:
@@ -133,6 +143,7 @@ async def upload_document(
         processor.upload_file,
         file_path=temp_file_path,
         document_id=doc_id,
+        attempt_id=attempt_id,
     )
 
     return DocumentUploadResponse(
@@ -295,5 +306,17 @@ async def delete_document(
 
     # The relationship uses passive_deletes, so the ON DELETE CASCADE removes
     # the chunks in the database rather than loading every row into memory.
+    document_id_for_cleanup = document.id
+    filename_for_cleanup = document.filename
     await db.delete(document)
     await db.commit()
+
+    # A deleted PROCESSING document would otherwise leave its upload behind
+    # until (or unless) a worker cleans it. This is best effort: a worker that
+    # still has the file open is not disturbed, and it removes the remainder
+    # itself once fenced writes confirm the row is gone.
+    await asyncio.to_thread(
+        ProcessFile.cleanup_document_files,
+        document_id_for_cleanup,
+        filename_for_cleanup,
+    )

@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     # embedding happen outside a database session, but each pipeline still
     # uses CPU, memory and a Cohere request, so unbounded fan-out is unsafe.
     INGEST_CONCURRENCY: int = Field(default=2, ge=1, le=16)
+    # A running pipeline renews its database lease. Recovery only reclaims a
+    # PROCESSING row after this many seconds without a heartbeat, so a crashed
+    # process is recovered without stealing a healthy long-running conversion.
+    INGEST_LEASE_SECONDS: int = Field(default=120, ge=30)
+    # How often the in-process recovery loop looks for expired leases. This is
+    # not a distributed scheduler; see README deployment limitations.
+    INGEST_RECOVERY_INTERVAL_SECONDS: int = Field(default=60, ge=10)
     UPLOAD_DIR: str
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool

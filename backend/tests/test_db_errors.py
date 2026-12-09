@@ -7,6 +7,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from asyncpg.exceptions import (
+    CannotConnectNowError,
+    InvalidPasswordError,
+    TooManyConnectionsError,
+)
 from fastapi import Depends, FastAPI
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -18,18 +23,42 @@ from db import User, check_db_health, get_db
 from server import _database_error_handler, app as server_app, unhandled_exception_handler
 from tests.support import FakeDB, FakeResult
 
+ASYNC_DB_PATH = "/venv/lib/python3.12/site-packages/asyncpg/connect_utils.py"
+HTTPX_PATH = "/venv/lib/python3.12/site-packages/httpx/_transports/default.py"
+COHERE_PATH = "/venv/lib/python3.12/site-packages/cohere/client.py"
+SMTP_PATH = "/venv/lib/python3.12/site-packages/aiosmtplib/smtp.py"
 
-def _ensure_resolved() -> None:
-    """A stand-in frame name so the classifier can identify a DNS stall."""
-    raise TimeoutError("connect timed out")
 
+def _raise_in_frame(exc: BaseException, *, path: str, name: str) -> BaseException:
+    """Raises ``exc`` from a function with a chosen filename and frame name.
 
-def _dns_timeout() -> TimeoutError:
+    This lets a test construct the exact traceback shape a third-party library
+    produces without relying on that library's private functions.
+    """
+    namespace: dict[str, object] = {"_exc": exc}
+    source = f"def {name}():\n    raise _exc\n"
+    exec(compile(source, path, "exec"), namespace)
     try:
-        _ensure_resolved()
-    except TimeoutError as inner:
-        return inner
+        namespace[name]()
+    except BaseException as caught:  # noqa: BLE001 - the point is to capture it
+        return caught
     raise AssertionError("unreachable")
+
+
+def _asyncpg_timeout(name: str = "_connect_addr") -> BaseException:
+    return _raise_in_frame(
+        TimeoutError("connect timed out"),
+        path=ASYNC_DB_PATH,
+        name=name,
+    )
+
+
+def _asyncpg_dns_timeout() -> BaseException:
+    return _raise_in_frame(
+        TimeoutError("connect timed out"),
+        path=ASYNC_DB_PATH,
+        name="_ensure_resolved",
+    )
 
 
 def _operational(orig: BaseException | None, message: str = "connection failed") -> OperationalError:
@@ -45,34 +74,45 @@ class ExplodingDB(FakeDB):
         raise self.error
 
 
-def test_dns_resolution_timeout_is_classified():
-    error = _operational(_dns_timeout())
+# ---------------------------------------------------------------------------
+# Classification
+# ---------------------------------------------------------------------------
 
-    assert classify_database_error(error) == "dns_resolution_timeout"
+
+def test_postgres_dns_failure_is_classified():
+    error = _operational(socket.gaierror(-2, "Name or service not known"))
+
+    assert classify_database_error(error) == "dns_resolution"
 
 
-def test_bare_asyncpg_style_timeout_is_classified():
-    """asyncpg's timeout escapes SQLAlchemy unwrapped; the chain still says DNS."""
-    inner = _dns_timeout()
+def test_bare_asyncpg_dns_timeout_is_classified():
+    """asyncpg can surface a connect timeout without SQLAlchemy wrapping it."""
+    inner = _asyncpg_dns_timeout()
     outer = TimeoutError()
     outer.__cause__ = inner
 
     assert classify_database_error(outer) == "dns_resolution_timeout"
 
 
-def test_unrelated_timeout_is_not_classified_as_a_database_outage():
-    assert classify_database_error(TimeoutError("the language model timed out")) is None
-    assert classify_database_error(asyncio.TimeoutError("queue wait expired")) is None
+def test_postgres_connection_timeout_is_classified():
+    assert classify_database_error(_operational(_asyncpg_timeout())) == "connection_timeout"
+    assert classify_database_error(_asyncpg_timeout()) == "connection_timeout"
 
 
-def test_dns_gaierror_is_classified():
-    error = _operational(socket.gaierror(-2, "Name or service not known"))
+def test_postgres_connection_refusal_is_classified():
+    assert (
+        classify_database_error(_operational(ConnectionRefusedError()))
+        == "connection_refused"
+    )
+    bare = _raise_in_frame(
+        ConnectionRefusedError(),
+        path=ASYNC_DB_PATH,
+        name="_connect_addr",
+    )
+    assert classify_database_error(bare) == "connection_refused"
 
-    assert classify_database_error(error) == "dns_resolution"
 
-
-def test_connection_refused_and_lost_are_distinct():
-    assert classify_database_error(_operational(ConnectionRefusedError())) == "connection_refused"
+def test_postgres_connection_lost_is_classified():
     assert classify_database_error(_operational(ConnectionResetError())) == "connection_lost"
 
 
@@ -85,15 +125,61 @@ def test_pool_checkout_timeout_is_not_reported_as_connect_timeout():
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error, expected",
     [
-        IntegrityError("INSERT", {}, Exception("duplicate key")),
-        OperationalError("SELECT", {}, Exception("relation does not exist")),
-        ValueError("not a database problem"),
+        (CannotConnectNowError("the database system is starting up"), "server_unavailable"),
+        (TooManyConnectionsError("too many connections"), "connection_limit"),
+        (InvalidPasswordError("password authentication failed"), "authentication_failed"),
     ],
 )
-def test_non_connectivity_errors_are_not_classified(error):
-    assert classify_database_error(error) is None
+def test_typed_asyncpg_connection_errors_are_classified(error, expected):
+    assert classify_database_error(error) == expected
+
+
+def test_authentication_failure_from_a_wrapped_driver_error_is_classified():
+    error = _operational(InvalidPasswordError("password authentication failed"))
+
+    assert classify_database_error(error) == "authentication_failed"
+
+
+def test_non_connectivity_sqlalchemy_errors_are_not_classified():
+    assert classify_database_error(IntegrityError("INSERT", {}, Exception("duplicate key"))) is None
+    assert (
+        classify_database_error(
+            OperationalError("SELECT", {}, Exception("relation does not exist"))
+        )
+        is None
+    )
+
+
+def test_unrelated_dns_failures_are_not_database_outages():
+    cohere = _raise_in_frame(
+        socket.gaierror(-2, "Name or service not known"),
+        path=COHERE_PATH,
+        name="_request",
+    )
+    smtp = _raise_in_frame(
+        socket.gaierror(-2, "Name or service not known"),
+        path=SMTP_PATH,
+        name="connect",
+    )
+    generic = socket.gaierror(-2, "Name or service not known")
+
+    assert classify_database_error(cohere) is None
+    assert classify_database_error(smtp) is None
+    assert classify_database_error(generic) is None
+
+
+def test_external_service_timeouts_are_not_database_outages():
+    openrouter = _raise_in_frame(
+        TimeoutError("the operation timed out"),
+        path=HTTPX_PATH,
+        name="map_httpcore_exceptions",
+    )
+
+    assert classify_database_error(openrouter) is None
+    assert classify_database_error(TimeoutError("the language model timed out")) is None
+    assert classify_database_error(asyncio.TimeoutError("queue wait expired")) is None
 
 
 def test_cancellation_is_not_classified_as_a_database_outage():
@@ -104,6 +190,11 @@ def test_cancellation_is_not_classified_as_a_database_outage():
     assert classify_database_error(error) is None
 
 
+# ---------------------------------------------------------------------------
+# HTTP handling
+# ---------------------------------------------------------------------------
+
+
 async def test_database_handler_returns_503_without_leaking_connection_details():
     app = FastAPI()
     app.add_exception_handler(SQLAlchemyError, _database_error_handler)
@@ -111,7 +202,7 @@ async def test_database_handler_returns_503_without_leaking_connection_details()
     @app.get("/boom")
     async def boom():
         raise _operational(
-            _dns_timeout(),
+            socket.gaierror(-2, "Name or service not known"),
             "could not connect to postgresql://memora:super-secret@db.internal:5432/memora",
         )
 
@@ -143,14 +234,30 @@ async def test_database_handler_keeps_application_errors_as_500():
     assert response.json() == {"detail": "Please try again later."}
 
 
+async def test_database_authentication_failure_is_not_retryable_503():
+    app = FastAPI()
+    app.add_exception_handler(SQLAlchemyError, _database_error_handler)
+
+    @app.get("/boom")
+    async def boom():
+        raise _operational(InvalidPasswordError("password authentication failed"))
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get("/boom")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Please try again later."}
+    assert "retry-after" not in response.headers
+
+
 async def test_global_handler_turns_a_bare_asyncpg_timeout_into_503():
-    """This is the exact shape in app_logs.log: no SQLAlchemy wrapper at all."""
     app = FastAPI()
     app.add_exception_handler(Exception, unhandled_exception_handler)
 
     @app.get("/boom")
     async def boom():
-        inner = _dns_timeout()
+        inner = _asyncpg_dns_timeout()
         outer = TimeoutError()
         outer.__cause__ = inner
         raise outer
@@ -170,7 +277,7 @@ async def test_registered_timeout_handler_handles_the_bare_asyncpg_shape():
 
     @app.get("/boom")
     async def boom():
-        inner = _dns_timeout()
+        inner = _asyncpg_dns_timeout()
         outer = TimeoutError()
         outer.__cause__ = inner
         raise outer
@@ -199,19 +306,17 @@ async def test_registered_timeout_handler_keeps_unrelated_timeouts_as_500():
     assert response.json() == {"detail": "Please try again later."}
 
 
-async def test_registered_dns_handler_returns_503_for_a_bare_gaierror():
-    """asyncpg can surface socket.gaierror directly; the real probe confirmed it."""
+async def test_registered_dns_handler_returns_503_for_an_asyncpg_gaierror():
     app = FastAPI()
     app.add_exception_handler(socket.gaierror, _database_error_handler)
 
     @app.get("/boom")
     async def boom():
-        # The real traceback includes asyncio/socket DNS frames; reproduce the
-        # frame shape the classifier relies on.
-        def getaddrinfo():
-            raise socket.gaierror(-2, "Name or service not known")
-
-        getaddrinfo()
+        raise _raise_in_frame(
+            socket.gaierror(-2, "Name or service not known"),
+            path=ASYNC_DB_PATH,
+            name="_connect_addr",
+        )
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -222,6 +327,23 @@ async def test_registered_dns_handler_returns_503_for_a_bare_gaierror():
     assert response.json() == {"detail": DATABASE_UNAVAILABLE_MESSAGE}
 
 
+async def test_registered_dns_handler_keeps_external_gaierror_as_500():
+    app = FastAPI()
+    app.add_exception_handler(socket.gaierror, _database_error_handler)
+
+    @app.get("/boom")
+    async def boom():
+        raise _raise_in_frame(
+            socket.gaierror(-2, "Name or service not known"),
+            path=COHERE_PATH,
+            name="_request",
+        )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get("/boom")
+
+    assert response.status_code == 500
 
 
 async def test_global_handler_keeps_an_unrelated_timeout_as_500():
@@ -237,7 +359,6 @@ async def test_global_handler_keeps_an_unrelated_timeout_as_500():
         response = await client.get("/boom")
 
     assert response.status_code == 500
-
 
 
 @asynccontextmanager
@@ -260,7 +381,7 @@ async def _auth_client(db: FakeDB):
 
 
 async def test_authentication_dependency_database_failure_is_503():
-    db = ExplodingDB(_operational(_dns_timeout()))
+    db = ExplodingDB(_operational(_asyncpg_dns_timeout()))
 
     async with _auth_client(db) as client:
         response = await client.get("/protected")
@@ -279,9 +400,14 @@ async def test_authentication_dependency_keeps_401_for_a_missing_session():
     assert "Invalid or expired session" in response.text
 
 
+# ---------------------------------------------------------------------------
+# Readiness and configuration
+# ---------------------------------------------------------------------------
+
+
 async def test_health_check_reports_a_reason_without_driver_detail():
     error = _operational(
-        _dns_timeout(),
+        socket.gaierror(-2, "Name or service not known"),
         "postgresql://memora:super-secret@db.internal/memora",
     )
     db = ExplodingDB(error)
@@ -289,7 +415,7 @@ async def test_health_check_reports_a_reason_without_driver_detail():
     result = await check_db_health(db)
 
     assert result["status"] == "unhealthy"
-    assert result["reason"] == "dns_resolution_timeout"
+    assert result["reason"] == "dns_resolution"
     assert "super-secret" not in str(result)
     assert "db.internal" not in str(result)
 
@@ -305,7 +431,7 @@ async def test_readiness_paths_return_503_while_liveness_stays_200(monkeypatch):
         return {
             "status": "unhealthy",
             "database": "disconnected",
-            "reason": "dns_resolution_timeout",
+            "reason": "dns_resolution",
         }
 
     monkeypatch.setattr(health_endpoints, "check_db_health", unhealthy)

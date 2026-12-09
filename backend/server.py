@@ -20,6 +20,7 @@ from api.v1.endpoints.health import build_readiness, liveness_payload
 from core import (
     DATABASE_RETRY_AFTER_SECONDS,
     DATABASE_UNAVAILABLE_MESSAGE,
+    NON_RETRYABLE_CATEGORIES,
     classify_database_error,
     limiter,
     settings,
@@ -27,6 +28,7 @@ from core import (
 from core.security import TrustedOriginMiddleware
 from db import engine
 from schemas import HealthCheckResponse
+from services import StaleIngestionRecovery
 
 log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
 console_handler = logging.StreamHandler()
@@ -50,6 +52,13 @@ async def lifespan(app: FastAPI):
         app.state.checkpointer = saver
         app.state.graph = get_graph(saver)
 
+        # Recover rows abandoned by a previous process, then keep looking for
+        # leases that expire while this process is running. The lease lives in
+        # PostgreSQL so any instance can recover another instance's work.
+        recovery = StaleIngestionRecovery()
+        app.state.ingestion_recovery = recovery
+        await recovery.start()
+
         logger.info(
             "Database budget per process: API pool %s + overflow %s, "
             "checkpointer pool %s, ingestion concurrency %s.",
@@ -63,6 +72,9 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
+        recovery = getattr(app.state, "ingestion_recovery", None)
+        if recovery is not None:
+            await recovery.stop()
         await checkpointer_manager.stop()
         await engine.dispose()
 
@@ -116,7 +128,23 @@ async def _database_error_handler(request: Request, exc: Exception) -> JSONRespo
             "Unhandled error on %s %s",
             request.method,
             request.url.path,
-            exc_info=exc,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Please try again later."},
+        )
+
+    if category in NON_RETRYABLE_CATEGORIES:
+        # Bad credentials, a missing role or insufficient privileges will not
+        # fix themselves. Returning 503 would make clients retry indefinitely.
+        # The exception text may contain a DSN or driver detail, so only the
+        # category and request are logged.
+        logger.error(
+            "Database configuration failure (%s) on %s %s",
+            category,
+            request.method,
+            request.url.path,
         )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -128,7 +156,7 @@ async def _database_error_handler(request: Request, exc: Exception) -> JSONRespo
         category,
         request.method,
         request.url.path,
-        exc_info=exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
     )
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

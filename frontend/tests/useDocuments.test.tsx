@@ -67,11 +67,25 @@ afterEach(() => {
 
 describe('retryDelay', () => {
   it('follows 2, 4, 8, 16, 30 seconds and stays capped', () => {
-    expect([1, 2, 3, 4, 5].map(retryDelay)).toEqual([2000, 4000, 8000, 16000, 30000]);
+    expect([1, 2, 3, 4, 5].map((attempt) => retryDelay(attempt))).toEqual([
+      2000, 4000, 8000, 16000, 30000,
+    ]);
     expect(retryDelay(50)).toBe(30000);
 
     vi.mocked(Math.random).mockReturnValue(0.999);
     expect(retryDelay(50)).toBeLessThanOrEqual(30000);
+  });
+
+  it('uses the larger of local backoff and a server Retry-After', () => {
+    expect(retryDelay(1, 5000)).toBe(5000);
+    expect(retryDelay(2, 500)).toBe(4000);
+    expect(retryDelay(1, 0)).toBe(2000);
+  });
+
+  it('caps an unreasonable server delay and ignores invalid values', () => {
+    expect(retryDelay(1, 10 * 60_000)).toBe(60_000);
+    expect(retryDelay(1, Number.NaN)).toBe(2000);
+    expect(retryDelay(1, -5000)).toBe(2000);
   });
 });
 
@@ -122,6 +136,44 @@ describe('useDocuments polling', () => {
     expect(result.current.documents[0].status).toBe('COMPLETED');
 
     await advance(30000);
+    expect(listMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for a Retry-After header when it exceeds local backoff', async () => {
+    listMock
+      .mockResolvedValueOnce(page([doc()]))
+      .mockRejectedValueOnce(new ApiError('temporarily unavailable', 503, false, 5000))
+      .mockResolvedValueOnce(page([doc({ status: 'COMPLETED' })]));
+
+    const { result } = renderHook(() => useDocuments());
+    await flush();
+
+    await advance(PROCESSING_POLL_MS);
+    expect(result.current.error?.retryAfterMs).toBe(5000);
+
+    // Local backoff is 2s, but the server asked for 5s.
+    await advance(4999);
+    expect(listMock).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(listMock).toHaveBeenCalledTimes(3);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('does not retry sooner than local backoff when Retry-After is smaller', async () => {
+    listMock
+      .mockResolvedValueOnce(page([doc()]))
+      .mockRejectedValueOnce(new ApiError('temporarily unavailable', 503, false, 500))
+      .mockResolvedValueOnce(page([doc({ status: 'COMPLETED' })]));
+
+    const { result } = renderHook(() => useDocuments());
+    await flush();
+
+    await advance(PROCESSING_POLL_MS);
+    expect(result.current.error?.status).toBe(503);
+
+    await advance(1999);
+    expect(listMock).toHaveBeenCalledTimes(2);
+    await advance(1);
     expect(listMock).toHaveBeenCalledTimes(3);
   });
 
@@ -179,6 +231,31 @@ describe('useDocuments polling', () => {
 
     expect(result.current.error?.isAuthError).toBe(true);
     await advance(10 * 60 * 1000);
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a validation error', async () => {
+    listMock.mockRejectedValueOnce(new ApiError('Invalid request values.', 422));
+
+    const { result } = renderHook(() => useDocuments());
+    await flush();
+
+    expect(result.current.error?.isValidationError).toBe(true);
+    await advance(10 * 60 * 1000);
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops polling when the only document is FAILED', async () => {
+    listMock.mockResolvedValueOnce(
+      page([doc({ status: 'FAILED', error_message: 'Could not read the file.' })]),
+    );
+
+    const { result } = renderHook(() => useDocuments());
+    await flush();
+
+    expect(result.current.documents[0].status).toBe('FAILED');
+    expect(result.current.documents[0].error_message).toBe('Could not read the file.');
+    await advance(30000);
     expect(listMock).toHaveBeenCalledTimes(1);
   });
 

@@ -44,6 +44,8 @@ I'm currently restructuring the project's architecture and folder layout is in t
     │   │   └── user.py                      # ORM Models for Users and UsersSesssions Table  
     │   ├── __init__.py                      
     │   ├── database.py                      # SQLAlchemy async engine/session
+    │   ├── migrations/
+    │   │   └── 001_add_ingestion_lease.sql  # Additive migration for existing databases
     │   └── schema.sql                       # SQL Database reference schema
     │
     ├── schemas/                             # Pydantic API schemas for request/response
@@ -92,18 +94,42 @@ I'm currently restructuring the project's architecture and folder layout is in t
 
 ## Database resilience
 
-- **Connectivity failures return 503, not 500.** `core/db_errors.py` classifies genuine connection problems (`dns_resolution`, `connection_timeout`, `connection_refused`, `connection_lost`, `pool_checkout_timeout`, `server_unavailable`, `connection_limit`, `authentication_failed`) by inspecting the exception chain and, for wrapped errors, known message text. A registered `SQLAlchemyError` handler returns `503` with `Retry-After: 5` and a message that contains no host, port, driver or credential detail. Integrity, programming and data errors are application failures and remain `500`.
-- **Cancellation is not an outage.** `asyncio.CancelledError` is deliberately not classified. A disconnected client must not be logged as a database incident, and the cancellation must propagate so FastAPI can stop work. The one exception is asyncpg's own `TimeoutError`: its inner cause is a cancelled `getaddrinfo`, and the classifier inspects the traceback for the `_ensure_resolved`/`getaddrinfo` frames to report it as `dns_resolution_timeout`.
+- **Connectivity failures return 503, not 500.** `core/db_errors.py` classifies only failures with database evidence: a SQLAlchemy `DBAPIError` wrapper or a traceback frame inside the `asyncpg`/`psycopg` packages. An arbitrary `socket.gaierror`, `TimeoutError` or HTTP-client failure from Cohere, OpenRouter, Tavily or SMTP is therefore not a database outage. Categories are `dns_resolution`, `dns_resolution_timeout`, `connection_timeout`, `connection_refused`, `connection_lost`, `pool_checkout_timeout`, `server_unavailable`, `connection_limit` and `authentication_failed`. A registered handler returns `503` with `Retry-After: 5` and a message that contains no host, port, driver or credential detail. Integrity, programming and data errors remain `500`.
+- **Authentication failures are not retryable.** Bad credentials, an invalid authorization specification or insufficient privilege are configuration errors. They return a generic `500` without `Retry-After`; telling the client to retry a misconfigured deployment forever would hide the real problem. Only the category and request path are logged, because exception text can contain the DSN.
+- **Cancellation is not an outage.** `asyncio.CancelledError` is deliberately not classified. A disconnected client must not be logged as a database incident, and the cancellation must propagate so FastAPI can stop work. The one exception is asyncpg's own `TimeoutError`: its inner cause is a cancelled `getaddrinfo`, and the classifier inspects the traceback for `_ensure_resolved`/`getaddrinfo` frames *inside the driver package* to report it as `dns_resolution_timeout`.
 - **Timeouts are explicit and short.** `DB_CONNECT_TIMEOUT` (asyncpg's TCP/DNS connect timeout, default 10s) is separate from `DB_POOL_TIMEOUT` (waiting for a pooled connection, default 10s). asyncpg's default connect timeout is 60s, which is why a DNS stall previously looked like a minute-long request hang. `DB_POOL_RECYCLE` and `DB_POOL_PRE_PING` keep stale provider connections from being handed out.
 - **Connection budget is per process.** The API pool (`DB_POOL_SIZE + DB_MAX_OVERFLOW`), the LangGraph checkpointer pool (`CHECKPOINTER_POOL_SIZE`) and the ingestion cap (`INGEST_CONCURRENCY`) are logged at startup. The example environment uses `10 + 5 + 5 = 20` connections; add this to the provider limit for every backend replica and leave headroom for migrations and administration.
+- **SSE does not pin a connection.** `chat_stream` ends its pre-stream transaction after the session/turn checks and before returning the `StreamingResponse`. Tool calls and the final assistant-message write check out a connection for their own short transactions, so a long LLM stream does not consume an API pool slot. Ingestion likewise holds no session during conversion or embedding.
 - **Liveness and readiness are separate.** `/health/live` and `/api/v1/health/live` answer as long as the process can serve requests and never touch PostgreSQL. `/health` and `/api/v1/health/` run `SELECT 1`, return `200` when it succeeds and `503` with a stable `reason` category when it fails. Both readiness paths share one implementation.
 
 ## Ingestion lifecycle
 
 - **No session is held during slow work.** The pipeline opens one short session to read the document's filename, closes it, then performs PDF/DOCX conversion, chunking and Cohere embedding with no database session open. A second short session re-checks that the document still exists and performs the write. A deleted document is therefore not resurrected by a late ingestion, and an embedding call cannot occupy a PostgreSQL connection.
-- **Chunk replacement is atomic.** Old chunks are deleted, new rows are inserted in batches, and the document is marked `COMPLETED` in the same transaction. Any failure rolls back, so previously stored chunks and status survive. The failure handler then makes a best-effort separate update to mark the document `FAILED` with a client-safe message; if that update also fails, the original error is logged and the original pipeline result is retained.
-- **Cleanup always runs.** The upload, converted Markdown and extracted image directory are removed on success, failure and cancellation. `asyncio.CancelledError` is re-raised after the best-effort status update; it is never converted into a normal "FAILED" return value.
+- **Lease and heartbeat distinguish active from abandoned.** Upload creates the row with an `ingestion_attempt_id` and `ingestion_lease_expires_at = now() + INGEST_LEASE_SECONDS`. The worker renews the lease every third of that interval using the database clock. A healthy conversion is therefore never stolen merely because it is long-running. The heartbeat stops safely if the row is no longer owned by its attempt.
+- **Recovery is fenced and idempotent.** A conditional `UPDATE ... WHERE status = 'PROCESSING' AND lease expired ... RETURNING` with `FOR UPDATE SKIP LOCKED` claims a batch and assigns a fresh attempt id. It runs once at startup and then every `INGEST_RECOVERY_INTERVAL_SECONDS`. Concurrent instances cannot claim the same row, a deleted row produces no claim, and every later chunk/status write is conditional on the attempt id. An old worker whose lease was recovered can finish its work but cannot write chunks or overwrite the newer status.
+- **The source file is checked before retrying.** Recovery rebuilds the upload path from the document id and stored filename. If the file is no longer on disk, the row is marked `FAILED` with a re-upload message; nothing is invented or retried without input. If it exists, the whole pipeline runs again. Conversion output names include the attempt id, so overlapping old/new attempts do not share temporary files.
+- **Chunk replacement is atomic.** Old chunks are deleted, new rows are inserted in batches, and the document is marked `COMPLETED` with its attempt/lease cleared in the same transaction. Any failure rolls back, so previously stored chunks and status survive. A non-connectivity failure then makes a best-effort separate update to mark the document `FAILED` with a client-safe message.
+- **Temporary database outages are retried.** If the failure is a retryable database connectivity problem (the same classification used for HTTP 503), the worker deliberately leaves the row `PROCESSING` and keeps the source. The heartbeat has stopped, so the lease expires and recovery restarts the pipeline once PostgreSQL is reachable. Authentication/configuration failures are not retryable and follow the ordinary failure path. If the `FAILED` status write itself fails, the source is kept too, because the row may still be `PROCESSING` and recovery needs its input.
+- **Cleanup is cancellation-safe.** On success, conclusive failure and exhaustion, the upload, converted Markdown and extracted image directory are removed. A temporary database outage keeps the source on purpose so recovery can retry. Cancelling a task does not stop a conversion thread, so deferred cleanup waits on a per-worker `threading.Event` before deleting anything. A second cancellation cannot skip that scheduling, and cleanup failures are logged without replacing the original exception. `asyncio.CancelledError` is re-raised; it is never converted into a normal "FAILED" return value.
+- **Shared source is deleted only when safe.** A stale attempt that has lost ownership leaves the shared upload for the new owner. If the status write cannot be recorded, the source is kept so recovery can retry. Deleting a document also removes its source and attempt-specific output as a best-effort operation after the row is gone.
 - **Concurrency is bounded per process.** `INGEST_CONCURRENCY` (default `2`, maximum `16`) caps simultaneous pipelines with a loop-safe semaphore. This is not a global queue: with multiple replicas the effective cap is replicas × the configured value. The default is deliberately conservative because conversion is CPU-heavy and Cohere applies its own rate limits. Embedding batching itself is unchanged (`EMBEDDING_BATCH_SIZE`); this change only limits how many pipelines call it at once.
+
+### Ingestion deployment limitations
+
+- **Upload storage must be shared for cross-instance recovery.** The database lease is safe across instances, but the source file lives in `UPLOAD_DIR`. If instance B recovers a row created by instance A and the directory is local to A, B cannot read the source and marks the document `FAILED` (re-upload required). Use a shared volume or object-store-backed upload path for multi-instance deployments, or accept per-instance recovery only.
+- **There is no distributed queue or scheduler.** Each process runs its own recovery loop and its own ingestion semaphore. The database lease prevents duplicate final writes; it does not give a global concurrency limit, ordering, or at-most-once side effects against Cohere. Rate limits at the provider remain the backstop.
+- **Keep the lease above the heartbeat gap.** Defaults are a 120-second lease, heartbeat every 40 seconds, and a 60-second recovery scan. A scan can safely run more often than the lease because it only claims expired rows, but the lease must stay comfortably longer than any period in which the event loop could be blocked from sending a heartbeat. Clock comparisons use PostgreSQL `now()`, so application clock skew does not affect ownership.
+- **Startup still requires PostgreSQL.** The checkpointer is initialized during lifespan startup; readiness probes distinguish database unavailability at runtime, but a process cannot finish startup if PostgreSQL is unreachable at boot.
+
+### Schema migration for existing databases
+
+New databases can apply `db/schema.sql` directly. Existing databases need the additive migration:
+
+```bash
+psql "$DATABASE_URL" -f db/migrations/001_add_ingestion_lease.sql
+```
+
+It adds `updated_at`, `ingestion_attempt_id` and `ingestion_lease_expires_at`, creates a partial lease index, and gives pre-existing `PROCESSING` rows a five-minute grace period so a rolling deployment does not steal work from the old version. It does not delete or rewrite document content. Apply it before starting this version; the application does not run migrations automatically.
 
 ## Tool results and sources
 
@@ -112,6 +138,11 @@ I'm currently restructuring the project's architecture and folder layout is in t
 - The tool executor owns failure handling: a database error is rolled back once, converted into an explicit error envelope, and never reported as an empty result.
 - Internal sources carry document id, chunk index, filename and a snippet. Web sources carry the real page title and an HTTP(S) URL. Sources are accumulated, deduplicated, persisted with the assistant message, replayed from history, and recovered from checkpointed tool messages when a turn is resumed.
 - `tools/output_guard.py` is an application-level backstop: a leading raw tool payload is held back and replaced with a natural-language summary, and completed answers are sanitized before persistence.
+
+## Model request configuration
+
+- **No hidden reasoning controls are sent.** `agent/_loop.py` no longer passes `reasoning={"effort": "high", "summary": "auto"}` (or `reasoning_effort`). Those fields were introduced without a documented requirement and are not supported uniformly by OpenRouter models; they also change latency and token usage. `tests/test_llm_request.py` builds the actual chat request payload and asserts that neither key is present.
+- If reasoning controls are needed later, add an explicit, validated setting and document the supported models. Do not hard-code provider-specific fields in the graph module.
 
 ## Backend contract
 
@@ -131,6 +162,7 @@ Run the frontend checks from the frontend directory:
 ```bash
 cd frontend
 npm run typecheck
+npm test
 npm run build
 ```
 

@@ -327,6 +327,12 @@ async def chat_stream(
                 ]
             }
 
+        # All pre-stream reads and writes are done. End the transaction now so
+        # the request's pooled PostgreSQL connection is not held for the whole
+        # SSE response (which can last minutes). Tools check the session out
+        # again for their own short transactions while streaming.
+        await db_session.commit()
+
         async def sse_generator() -> AsyncGenerator[str, None]:
             current_parts: list[str] = []
             collected_sources: list[dict] = (

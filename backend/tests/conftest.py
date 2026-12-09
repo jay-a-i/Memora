@@ -47,6 +47,8 @@ TEST_ENV = {
     "CHUNK_OVERLAP": "200",
     "INGEST_BATCH_SIZE": "500",
     "INGEST_CONCURRENCY": "2",
+    "INGEST_LEASE_SECONDS": "120",
+    "INGEST_RECOVERY_INTERVAL_SECONDS": "60",
     "UPLOAD_DIR": "temp_uploads",
     "ALLOWED_EXTENSIONS": '[".pdf", ".txt", ".md", ".docx"]',
     "EXTRACT_IMAGES": "false",

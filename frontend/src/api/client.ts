@@ -11,16 +11,60 @@
 
 import { config } from '../config';
 
+/**
+ * Upper bound for a server-requested delay. A malformed or hostile header
+ * must not park polling for hours; the local backoff is capped at 30 seconds.
+ */
+export const MAX_RETRY_DELAY_MS = 60_000;
+
+/**
+ * Parses the standard `Retry-After` forms: integer seconds or an HTTP-date.
+ *
+ * Returns milliseconds, or null when the header is missing or malformed.
+ * Negative values, non-integers and dates that cannot be parsed are ignored;
+ * a date in the past means "retry now" and becomes 0.
+ */
+export function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isSafeInteger(seconds) || seconds < 0) return null;
+    return Math.min(seconds * 1000, MAX_RETRY_DELAY_MS);
+  }
+
+  // Reject numeric-looking values such as "-5" or "1.5" rather than letting
+  // Date.parse interpret them as an (often past) date.
+  if (/^[-+]?\d/.test(trimmed)) return null;
+
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return null;
+
+  const delay = timestamp - Date.now();
+  if (delay <= 0) return 0;
+  return Math.min(delay, MAX_RETRY_DELAY_MS);
+}
+
 export class ApiError extends Error {
   readonly status: number;
   /** True when the failure is a connectivity problem rather than an HTTP status. */
   readonly isNetworkError: boolean;
+  /** Validated server backoff hint in milliseconds, or null when absent. */
+  readonly retryAfterMs: number | null;
 
-  constructor(message: string, status: number, isNetworkError = false) {
+  constructor(
+    message: string,
+    status: number,
+    isNetworkError = false,
+    retryAfterMs: number | null = null,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.isNetworkError = isNetworkError;
+    this.retryAfterMs = retryAfterMs;
   }
 
   /** 401 means the session is missing, expired or revoked. */
@@ -141,6 +185,8 @@ async function toApiError(response: Response): Promise<ApiError> {
     // Non-JSON error body; fall through to the status-based message.
   }
 
+  const retryAfterMs = parseRetryAfter(response.headers.get('Retry-After'));
+
   if (response.status === 401) {
     return new ApiError(detail ?? 'Your session has expired. Please sign in again.', 401);
   }
@@ -160,12 +206,24 @@ async function toApiError(response: Response): Promise<ApiError> {
     return new ApiError(
       detail ?? 'Too many requests. Wait a moment and try again.',
       429,
+      false,
+      retryAfterMs,
     );
   }
   if (response.status >= 500) {
-    return new ApiError(detail ?? 'The server could not complete the request.', response.status);
+    return new ApiError(
+      detail ?? 'The server could not complete the request.',
+      response.status,
+      false,
+      retryAfterMs,
+    );
   }
-  return new ApiError(detail ?? `Request failed with status ${response.status}.`, response.status);
+  return new ApiError(
+    detail ?? `Request failed with status ${response.status}.`,
+    response.status,
+    false,
+    retryAfterMs,
+  );
 }
 
 async function request<T>(

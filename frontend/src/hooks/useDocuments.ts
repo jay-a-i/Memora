@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { ApiError, MAX_RETRY_DELAY_MS } from '../api/client';
 import {
   deleteDocument as deleteDocumentRequest,
   listDocuments,
@@ -27,11 +27,22 @@ function isRetryable(error: ApiError): boolean {
   return error.isNetworkError || error.status === 429 || error.status >= 500;
 }
 
-/** Bounded exponential backoff with ±20% jitter, never above 30s. */
-export function retryDelay(attempt: number): number {
+/**
+ * Bounded exponential backoff with ±20% jitter, never above 30s locally.
+ *
+ * A valid server `Retry-After` is a floor: the next attempt waits for
+ * `max(local backoff, server delay)`, capped at one minute so a malformed or
+ * unreasonable value cannot park polling indefinitely.
+ */
+export function retryDelay(attempt: number, retryAfterMs: number | null = null): number {
   const base = RETRY_DELAYS_MS[Math.min(Math.max(attempt, 1), RETRY_DELAYS_MS.length) - 1];
   const jittered = base * (0.8 + Math.random() * 0.4);
-  return Math.min(30000, Math.round(jittered));
+  const localDelay = Math.min(30000, Math.round(jittered));
+  const serverDelay =
+    retryAfterMs !== null && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.round(retryAfterMs)
+      : 0;
+  return Math.min(MAX_RETRY_DELAY_MS, Math.max(localDelay, serverDelay));
 }
 
 export interface UploadRejection {
@@ -165,7 +176,7 @@ export function useDocuments(): UseDocumentsResult {
     if (!retryableError && (!hasProcessing || error !== null)) return;
 
     const delay = retryableError
-      ? retryDelay(consecutiveFailures.current)
+      ? retryDelay(consecutiveFailures.current, error?.retryAfterMs ?? null)
       : PROCESSING_POLL_MS;
     const timer = window.setTimeout(() => {
       void refresh();

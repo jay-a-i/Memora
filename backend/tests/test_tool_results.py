@@ -48,12 +48,16 @@ class MetadataDB:
 class FailingDB:
     def __init__(self) -> None:
         self.rollbacks = 0
+        self.commits = 0
 
     async def execute(self, statement, params=None):
         raise SQLAlchemyError("database unavailable")
 
     async def rollback(self) -> None:
         self.rollbacks += 1
+
+    async def commit(self) -> None:
+        self.commits += 1
 
 
 class FakeRuntime:
@@ -228,6 +232,22 @@ async def test_tool_executor_rolls_back_once_and_reports_a_failure():
     assert events[0]["call_id"] == "call-1"
     assert events[-1]["type"] == "tool_end"
     assert events[-1]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_ends_the_read_transaction_before_returning():
+    """The SSE stream must not pin a connection while the model thinks."""
+    db = FailingDB()
+    runtime = FakeRuntime(AgentContext(db_session=db, user_id=uuid.uuid4()), [])
+
+    async def search_tool(**kwargs):
+        return ok("hybrid_search", summary="done", data=[])
+
+    with patch("agent._loop.TOOLS_MAP", {"hybrid_search": search_tool}):
+        await tool_executor(_tool_state("hybrid_search", {"query": "test"}), runtime)
+
+    assert db.commits == 1
+    assert db.rollbacks == 0
 
 
 @pytest.mark.asyncio

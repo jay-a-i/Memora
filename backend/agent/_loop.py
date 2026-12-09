@@ -19,12 +19,15 @@ from .state import AgentContext, AgentState
 
 logger = logging.getLogger(__name__)
 
+# No reasoning/effort controls are sent. They were introduced without a
+# documented requirement, are not universal across OpenRouter models, and
+# change latency, token usage and request compatibility. A model that supports
+# them can be configured deliberately later behind an explicit setting.
 llm = ChatOpenAI(
     model=settings.LLM,
     base_url="https://openrouter.ai/api/v1",
     api_key=settings.OPENROUTER_API_KEY,
     streaming=True,
-    reasoning={"effort": "high", "summary": "auto"},
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
@@ -277,6 +280,14 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                 "status": envelope.get("status", "error"),
             }
         )
+
+    # Tools only read the database. End their transaction before the next LLM
+    # call so the request's pooled connection is returned while the model is
+    # thinking; otherwise a tool-using chat would pin a connection for the
+    # entire SSE response. Commit is used (rather than rollback) so a future
+    # tool that deliberately writes is not silently discarded.
+    if db_session is not None:
+        await db_session.commit()
 
     return {
         "messages": tool_responses,

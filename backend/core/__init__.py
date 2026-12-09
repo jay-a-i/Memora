@@ -1,8 +1,10 @@
 from .config import settings
 from ._limiter import check_email_rate_limit, limiter
 from .db_errors import (
+    AUTHENTICATION_FAILED,
     DATABASE_RETRY_AFTER_SECONDS,
     DATABASE_UNAVAILABLE_MESSAGE,
+    NON_RETRYABLE_CATEGORIES,
     classify_database_error,
 )
 from .errors import (
@@ -19,9 +21,11 @@ __all__ = [
     "_BY_CATEGORY",
     "_EMBEDDING_HINT",
     "_GENERIC",
+    "AUTHENTICATION_FAILED",
     "DATABASE_RETRY_AFTER_SECONDS",
     "DATABASE_UNAVAILABLE_MESSAGE",
     "EmbeddingError",
+    "NON_RETRYABLE_CATEGORIES",
     "SafeError",
     "check_email_rate_limit",
     "classify_database_error",

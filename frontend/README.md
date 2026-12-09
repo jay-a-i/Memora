@@ -40,13 +40,17 @@ blocked by preflight.
 `npm test` runs the Vitest suite in `tests/`. It uses jsdom only to render the
 `useDocuments` hook and fake timers to exercise the scheduler:
 
-- 2.5-second cadence while a document is `PROCESSING`, stopping when quiescent.
+- 2.5-second cadence while a document is `PROCESSING`, stopping when quiescent
+  or when the only documents are `FAILED`.
 - 2/4/8/16/30-second exponential backoff with jitter after `503`/network
-  failures, capped at 30 seconds.
+  failures, capped at 30 seconds locally.
+- `Retry-After` parsed as integer seconds or an HTTP-date, validated, and used
+  as a floor: `max(local backoff, server delay)`, capped at 60 seconds.
+- No retry after `401`, `422` or other non-retryable `4xx` responses.
 - Backoff reset after a successful refresh.
 - Single-flight manual refreshes and upload-triggered refreshes.
-- No retry after `401`; timers cleaned up on unmount; documents preserved when
-  a refresh or delete fails.
+- Timers cleaned up on unmount; documents preserved when a refresh or delete
+  fails.
 
 No browser runner is installed; the suite renders only the `useDocuments` hook.
 
@@ -129,10 +133,20 @@ least one document is `PROCESSING`, and stops as soon as the list is quiescent.
   `5xx` retry after **2, 4, 8, 16, then 30 seconds**, each with ±20% jitter and
   capped at 30 seconds. The last successfully loaded document list is kept on
   screen; an outage never produces a false "No documents yet" state.
+- **The server can ask for a longer wait.** `ApiError.retryAfterMs` preserves
+  a valid `Retry-After` header, as integer seconds or an HTTP-date. The next
+  delay is `max(local backoff, server delay)`; malformed, negative, numeric
+  non-integer and past-date values are ignored or treated as zero, and every
+  delay is capped at 60 seconds. The backend's database/Redis `503` responses
+  send `Retry-After: 5`, so a client no longer retries sooner than requested.
 - **Auth expiry is different from an outage.** A `401` stops automatic polling
   and is handed to `AuthProvider`, which returns the user to sign-in. A `503`
   or network error keeps the session and shows "Documents are temporarily
   unavailable" with an explanation and a manual **Try again** action.
+- **Non-retryable client errors stop the timer.** `401`, `422`, `404` and other
+  permanent failures are not retried automatically; `FAILED` documents are a
+  terminal status, not a reason to keep polling. The failure message and status
+  badge are shown, and existing upload/delete controls remain available.
 - **Retry is always available** for non-auth errors. A manual retry shares the
   single-flight request and leaves the loaded list untouched.
 
@@ -230,4 +244,6 @@ Password reset flow is available via public `/forgot-password` and `/reset-passw
 - All public credentials in test files replaced with placeholders.
 - Type safety: `frontend/src/types/api.ts` mirrors the backend source contract.
 - Document polling is single-flight, uses 2.5s cadence while processing and bounded jittered backoff on temporary failures; 401 and 503 are handled differently.
+- Polling honours a validated server `Retry-After` as a floor on local backoff and stops retrying non-retryable `4xx` responses.
+- Ingestion now uses database leases, heartbeats and attempt fencing; stale `PROCESSING` documents are recovered after a restart without duplicate chunks or resurrecting deleted rows.
 - Routes are lazy-loaded, splitting the chat workspace from the public pages and removing the single >500 kB bundle warning.
