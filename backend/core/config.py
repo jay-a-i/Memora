@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     MAX_CONTEXT_TOKENS: int = Field(gt=0)
     TOOL_CHOICE: str
     PARALLEL_TOOL_CALL: bool
+    # web_search sends model-authored queries to a third party. Queries longer
+    # than this are rejected before leaving the server.
+    WEB_SEARCH_MAX_QUERY_CHARS: int = Field(default=200, ge=20)
 
     # Checkpointer
     CHECKPOINTER_POOL_SIZE: int = Field(gt=0)
