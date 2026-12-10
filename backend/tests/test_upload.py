@@ -96,6 +96,9 @@ def _install_spy_open(monkeypatch, writes: list[int]) -> None:
             writes.append(len(data))
             return self.handle.write(data)
 
+        def close(self) -> None:
+            self.handle.close()
+
         def __enter__(self):
             return self
 
@@ -209,6 +212,9 @@ async def test_write_failure_removes_partial_file(tmp_path, monkeypatch):
 
         def write(self, data: bytes) -> int:
             raise OSError("disk full")
+
+        def close(self) -> None:
+            self.handle.close()
 
         def __enter__(self):
             return self

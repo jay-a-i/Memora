@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -85,26 +86,40 @@ async def _persist_upload_stream(
     enforced against the running total, so an oversized upload is rejected
     before its excess bytes are written. Any failure or cancellation removes
     the partial destination file before the exception is re-raised.
+
+    ``open``, ``write`` and directory creation are blocking filesystem calls,
+    so they run in worker threads; only the upload read stays on the event
+    loop. Writes are awaited one at a time, preserving the previous ordering.
     """
-    os.makedirs(upload_dir, exist_ok=True)
+    await asyncio.to_thread(os.makedirs, upload_dir, exist_ok=True)
     total = 0
+    destination = None
 
     try:
-        with open(file_path, "wb") as destination:
-            while True:
-                chunk = await upload.read(UPLOAD_READ_CHUNK_SIZE)
-                if not chunk:
-                    break
+        destination = await asyncio.to_thread(open, file_path, "wb")
+        while True:
+            chunk = await upload.read(UPLOAD_READ_CHUNK_SIZE)
+            if not chunk:
+                break
 
-                total += len(chunk)
-                if total > max_bytes:
-                    raise UploadTooLargeError(max_bytes)
+            total += len(chunk)
+            if total > max_bytes:
+                raise UploadTooLargeError(max_bytes)
 
-                destination.write(chunk)
+            await asyncio.to_thread(destination.write, chunk)
     except BaseException:
         # CancelledError is a BaseException; the partial file must not survive
-        # a cancelled request either.
-        _discard_partial_upload(file_path)
+        # a cancelled request either. Closing first lets Windows unlink it.
+        if destination is not None:
+            try:
+                await asyncio.to_thread(destination.close)
+            except Exception:
+                logger.warning("Could not close partial upload %s", file_path, exc_info=True)
+        await asyncio.to_thread(_discard_partial_upload, file_path)
         raise
+    else:
+        # ``destination`` is never None on this path: open succeeded before
+        # the read loop ran.
+        await asyncio.to_thread(destination.close)
 
     return total

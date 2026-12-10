@@ -25,7 +25,7 @@ from core import (
     limiter,
     settings,
 )
-from core.security import TrustedOriginMiddleware
+from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
 from db import engine
 from schemas import HealthCheckResponse
 from services import StaleIngestionRecovery, shutdown_cleanup_tasks
@@ -180,7 +180,10 @@ app.add_exception_handler(ConnectionError, _database_error_handler)
 app.add_exception_handler(socket.gaierror, _database_error_handler)
 
 # Registered before CORS so CORS remains the outer middleware and still adds
-# its headers to a rejected response.
+# its headers to a rejected response. The upload guard is innermost: it must
+# run before FastAPI parses the multipart body, but after the origin and CORS
+# middleware so their headers apply to its early 401/413 responses.
+app.add_middleware(UploadGuardMiddleware)
 app.add_middleware(TrustedOriginMiddleware)
 app.add_middleware(
     CORSMiddleware,

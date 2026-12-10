@@ -1,10 +1,13 @@
+import json
 import logging
+from http.cookies import SimpleCookie
 from typing import Final
 
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.config import settings
 
@@ -13,6 +16,137 @@ logger = logging.getLogger(__name__)
 
 _UNSAFE_METHODS: Final[frozenset[str]] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _TRUSTED_FETCH_SITES: Final[frozenset[str]] = frozenset({"same-origin", "none"})
+
+# The upload body is parsed by FastAPI before endpoint dependencies run, so an
+# unauthenticated or oversized request would otherwise be spooled to disk
+# before ``get_current_user`` or ``MAX_UPLOAD_BYTES`` gets a chance to reject
+# it. This middleware is deliberately pure ASGI (not BaseHTTPMiddleware) so it
+# sees the body stream as the application reads it.
+UPLOAD_PATH: Final[str] = "/api/v1/documents/upload"
+SESSION_COOKIE_NAME: Final[str] = "memora_session"
+# Multipart boundaries and part headers are small; this allowance keeps a file
+# exactly at MAX_UPLOAD_BYTES acceptable without letting an oversized request
+# pass the Content-Length fast path.
+_MULTIPART_OVERHEAD_ALLOWANCE: Final[int] = 64 * 1024
+
+
+class _UploadBodyTooLarge(BaseException):
+    """Internal sentinel; BaseException keeps Starlette's 500 handler out of it."""
+
+
+def _header(scope: Scope, name: bytes) -> bytes | None:
+    for key, value in scope.get("headers", []):
+        if key.lower() == name:
+            return value
+    return None
+
+
+def _has_session_cookie(scope: Scope) -> bool:
+    """Cheap cookie-presence check only; full validation still runs later."""
+    for key, value in scope.get("headers", []):
+        if key.lower() != b"cookie":
+            continue
+        try:
+            cookies = SimpleCookie()
+            cookies.load(value.decode("latin-1"))
+        except Exception:
+            continue
+        if SESSION_COOKIE_NAME in cookies:
+            return True
+    return False
+
+
+async def _send_json(send: Send, status_code: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+class UploadGuardMiddleware:
+    """Reject unauthenticated or oversized uploads before the body is parsed.
+
+    * No session cookie at all -> 401 without reading the body.
+    * ``Content-Length`` above ``MAX_UPLOAD_BYTES`` plus a small multipart
+      allowance -> 413 without reading the body.
+    * A chunked body with no usable length is counted as it streams; exceeding
+      the same cap aborts the request with 413.
+
+    Full authentication and the exact per-file size check still run in the
+    endpoint. This is an early, cheap gate, not a replacement for them.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope.get("type") != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") != UPLOAD_PATH
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        if not _has_session_cookie(scope):
+            await _send_json(send, status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+            return
+
+        cap = settings.MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_ALLOWANCE
+        raw_length = _header(scope, b"content-length")
+        if raw_length is not None:
+            try:
+                declared_length = int(raw_length)
+            except ValueError:
+                declared_length = None
+            if declared_length is not None and declared_length > cap:
+                await _send_json(
+                    send,
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
+                )
+                return
+
+        received = 0
+        response_started = False
+
+        async def guarded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:
+                    raise _UploadBodyTooLarge
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, guarded_send)
+        except _UploadBodyTooLarge:
+            if response_started:
+                # The application already committed a response; there is no
+                # safe way to replace its status now. The endpoint's own
+                # running-total check will still reject the file.
+                logger.warning("Upload exceeded the cap after a response had started")
+                return
+            await _send_json(
+                send,
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
+            )
 
 
 class TrustedOriginMiddleware(BaseHTTPMiddleware):
