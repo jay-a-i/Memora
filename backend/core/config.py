@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     SMTP_USER: str
     SMTP_PASSWORD: str
 
+    # Per-user limits for expensive, authenticated endpoints. These are
+    # independent of the per-IP SlowAPI limits on the auth routes: rotating a
+    # source IP must not multiply an account's allowance.
+    CHAT_RATE_PER_MINUTE: int = Field(default=20, ge=1)
+    CHAT_RATE_PER_DAY: int = Field(default=300, ge=1)
+    UPLOAD_RATE_PER_HOUR: int = Field(default=10, ge=1)
+    MAX_DOCUMENTS_PER_USER: int = Field(default=50, ge=1)
+    MAX_CONCURRENT_INGESTIONS_PER_USER: int = Field(default=3, ge=1)
+
     # API KEYS
     OPENROUTER_API_KEY: str
     COHERE_API_KEY: str

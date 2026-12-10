@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.v1.dependencies import get_current_user
+from api.v1.dependencies import enforce_upload_rate_limit, get_current_user
 from api.v1.utils import (
     UploadTooLargeError,
     _discard_partial_upload,
@@ -50,7 +50,7 @@ router = APIRouter()
 async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(enforce_upload_rate_limit),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -65,6 +65,44 @@ async def upload_document(
             detail=(
                 f"Unsupported format '{file_ext}'. Allowed formats: "
                 f"{', '.join(settings.ALLOWED_EXTENSIONS)}"
+            ),
+        )
+
+    # Quotas are checked before the byte stream is written to disk. The two
+    # counts are deliberately separate: a user may have many COMPLETED
+    # documents but only a few live ingestions.
+    document_count = (
+        await db.execute(
+            select(func.count()).select_from(Document).where(Document.user_id == current_user.id)
+        )
+    ).scalar_one_or_none()
+
+    if (document_count or 0) >= settings.MAX_DOCUMENTS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "You have reached the document limit. Delete an existing document "
+                "before uploading another."
+            ),
+        )
+
+    processing_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.user_id == current_user.id,
+                Document.status == DocumentStatus.PROCESSING.value,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if (processing_count or 0) >= settings.MAX_CONCURRENT_INGESTIONS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Too many documents are already being processed. Wait for one to "
+                "finish before uploading another."
             ),
         )
 

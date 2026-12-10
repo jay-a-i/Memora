@@ -11,7 +11,7 @@ from api.v1.utils import (
     generate_auth_token,
     hash_session_token,
 )
-from core import settings
+from core import check_user_rate_limit, settings
 from db import AuthToken, AuthTokenPurpose, User, UserSession, get_db
 
 _SESSION_COOKIE_NAME: Final[str] = "memora_session"
@@ -117,6 +117,38 @@ async def get_current_session(
 async def get_current_user(pair: tuple[User, UserSession] = Depends(get_current_session)) -> User:
     """Main dependency for every endpoint"""
     return pair[0]
+
+
+async def enforce_chat_rate_limit(
+    user: User = Depends(get_current_user),
+) -> User:
+    """Applies the per-account chat allowances before any LLM work starts."""
+    await check_user_rate_limit(
+        user.id,
+        f"{settings.CHAT_RATE_PER_MINUTE}/minute",
+        "chat-minute",
+        retry_after=60,
+    )
+    await check_user_rate_limit(
+        user.id,
+        f"{settings.CHAT_RATE_PER_DAY}/day",
+        "chat-day",
+        retry_after=86_400,
+    )
+    return user
+
+
+async def enforce_upload_rate_limit(
+    user: User = Depends(get_current_user),
+) -> User:
+    """Applies the per-account upload allowance before a file is persisted."""
+    await check_user_rate_limit(
+        user.id,
+        f"{settings.UPLOAD_RATE_PER_HOUR}/hour",
+        "upload-hour",
+        retry_after=3_600,
+    )
+    return user
 
 
 async def issue_auth_token(

@@ -24,6 +24,7 @@ from api.v1.dependencies import (
     _find_turn_message,
     _load_history_page,
     _store_assistant_turn,
+    enforce_chat_rate_limit,
     get_current_user,
 )
 from api.v1.utils import (
@@ -59,7 +60,7 @@ router = APIRouter()
 async def chat_stream(
     payload: ChatRequestSchema,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(enforce_chat_rate_limit),
     db_session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """

@@ -1,0 +1,156 @@
+"""Per-user rate limits and pre-persist document quotas."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import BackgroundTasks, HTTPException
+from limits.errors import StorageError
+from redis.exceptions import RedisError
+
+from api.v1.dependencies import enforce_chat_rate_limit, enforce_upload_rate_limit
+from api.v1.endpoints.documents import upload_document
+from core._limiter import _user_limiter, check_user_rate_limit
+from core import settings
+from tests.support import FakeDB, FakeResult, make_user
+
+
+class CountDB(FakeDB):
+    """Returns one count per product query, in execution order."""
+
+    def __init__(self, counts: list[int]) -> None:
+        self.counts = list(counts)
+        super().__init__(self._route)
+
+    def _route(self, statement) -> FakeResult:
+        if "count" in str(statement).lower():
+            return FakeResult([self.counts.pop(0)])
+        return FakeResult()
+
+
+class Upload:
+    def __init__(self, filename: str = "report.txt") -> None:
+        self.filename = filename
+        self.read_calls = 0
+
+    async def read(self, size: int) -> bytes:
+        self.read_calls += 1
+        return b""
+
+    async def close(self) -> None:
+        return None
+
+
+async def _call_upload(db, file=None):
+    return await upload_document(
+        background_tasks=BackgroundTasks(),
+        file=file or Upload(),
+        current_user=make_user(),
+        db=db,
+    )
+
+
+async def test_user_limit_allows_when_under_the_limit():
+    with patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit:
+        hit.return_value = True
+        await check_user_rate_limit("user-1", "20/minute", "chat-minute")
+
+
+async def test_user_limit_returns_429_with_retry_after():
+    with patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit:
+        hit.return_value = False
+        with pytest.raises(HTTPException) as raised:
+            await check_user_rate_limit(
+                "user-1", "20/minute", "chat-minute", retry_after=42
+            )
+
+    assert raised.value.status_code == 429
+    assert raised.value.headers["Retry-After"] == "42"
+
+
+@pytest.mark.parametrize("error", [StorageError("down"), RedisError("down")])
+async def test_user_limit_fails_closed_when_redis_is_down(error):
+    with patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit:
+        hit.side_effect = error
+        with pytest.raises(HTTPException) as raised:
+            await check_user_rate_limit("user-1", "20/minute", "chat-minute")
+
+    assert raised.value.status_code == 503
+    assert raised.value.headers["Retry-After"] == "5"
+
+
+async def test_chat_dependency_checks_minute_and_day_windows():
+    user = make_user()
+    keys: list[str] = []
+
+    async def hit(item, key):
+        keys.append(key)
+        return True
+
+    with patch.object(_user_limiter, "hit", new=hit):
+        returned = await enforce_chat_rate_limit(user)
+
+    assert returned is user
+    assert keys == [f"chat-minute:{user.id}", f"chat-day:{user.id}"]
+
+
+async def test_upload_dependency_checks_the_hourly_window():
+    user = make_user()
+    keys: list[str] = []
+
+    async def hit(item, key):
+        keys.append(key)
+        return True
+
+    with patch.object(_user_limiter, "hit", new=hit):
+        returned = await enforce_upload_rate_limit(user)
+
+    assert returned is user
+    assert keys == [f"upload-hour:{user.id}"]
+
+
+async def test_user_limit_keys_are_per_user_not_global():
+    keys: list[str] = []
+
+    async def hit(item, key):
+        keys.append(key)
+        return True
+
+    with patch.object(_user_limiter, "hit", new=hit):
+        await check_user_rate_limit("user-a", "20/minute", "chat-minute")
+        await check_user_rate_limit("user-b", "20/minute", "chat-minute")
+
+    assert keys == ["chat-minute:user-a", "chat-minute:user-b"]
+
+
+async def test_document_quota_is_rejected_before_the_file_is_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "MAX_DOCUMENTS_PER_USER", 1)
+    db = CountDB([1])
+    upload = Upload()
+
+    with pytest.raises(HTTPException) as raised:
+        await _call_upload(db, upload)
+
+    assert raised.value.status_code == 409
+    assert "document limit" in raised.value.detail.lower()
+    assert upload.read_calls == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_concurrent_ingestion_quota_is_rejected_before_the_file_is_read(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "MAX_CONCURRENT_INGESTIONS_PER_USER", 3)
+    db = CountDB([0, 3])
+    upload = Upload()
+
+    with pytest.raises(HTTPException) as raised:
+        await _call_upload(db, upload)
+
+    assert raised.value.status_code == 409
+    assert "already being processed" in raised.value.detail
+    assert upload.read_calls == 0
+    assert list(tmp_path.iterdir()) == []

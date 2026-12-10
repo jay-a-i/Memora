@@ -32,6 +32,48 @@ _storage = RedisStorage(
     wrap_exceptions=True,
 )
 _email_limiter = MovingWindowRateLimiter(_storage)
+# Identity limits share the Redis storage and fail-closed policy but keep a
+# separate limiter object. Tests and operators can inspect or replace one
+# without changing the auth-email limits.
+_user_limiter = MovingWindowRateLimiter(_storage)
+
+
+async def check_user_rate_limit(
+    user_id,
+    limit: str,
+    namespace: str,
+    *,
+    retry_after: int = 60,
+) -> None:
+    """Applies a per-user limit rather than a per-IP or per-email limit.
+
+    The key is the authenticated user's UUID, so rotating IP addresses or
+    sharing a NAT cannot multiply an account's allowance. Redis failures are
+    never allowed to silently disable protection: they surface as a retryable
+    503, matching the auth-email limiter.
+    """
+    key = f"{namespace}:{user_id}"
+
+    try:
+        allowed = await _user_limiter.hit(parse(limit), key)
+    except (StorageError, RedisError) as exc:
+        logger.error(
+            "Rate-limit storage unavailable for user namespace %s: %s",
+            namespace,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiting is temporarily unavailable. Please try again shortly.",
+            headers={"Retry-After": "5"},
+        ) from exc
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 async def check_email_rate_limit(
