@@ -42,15 +42,20 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     Yields an active database session per request.
 
-    Commits on success and rolls back on failure. Cleanup is best effort: a
-    rollback or close that fails while the database is already unreachable must
-    not replace the original exception, because that is what lets the app-level
-    handler classify the real outage.
+    Endpoints commit their own writes *before* returning. This dependency does
+    not commit: on this FastAPI version the yield-dependency teardown runs
+    after the response has been sent, so a failed teardown commit would be
+    logged while the client had already received a success status. Keeping
+    commit out of teardown makes a forgotten commit visible to tests instead.
+
+    Rollback and close are still performed on the way out. Cleanup is best
+    effort: a rollback or close that fails while the database is already
+    unreachable must not replace the original exception, because that is what
+    lets the app-level handler classify the real outage.
     """
     async with AsyncSessionLocal() as session:
         try:
             yield session
-            await session.commit()
         except Exception:
             try:
                 await session.rollback()
