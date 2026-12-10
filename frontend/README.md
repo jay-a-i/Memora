@@ -67,6 +67,13 @@ sessionStorage or React state. `AuthProvider` resolves the session with
 `GET /auth/me` before the app renders and returns the UI to the sign-in screen
 when the backend reports an expired session.
 
+An account whose email is not verified stays signed in but sees an
+`EmailVerificationNotice` in the workspace. Chat, session creation and uploads
+are refused by the backend with the stable `email_not_verified` code; the
+notice offers the existing resend action instead of redirecting, so a missing
+mail cannot create a navigation loop. `ApiError` keeps that code alongside the
+human-readable message.
+
 ## Backend contract
 
 Everything the app knows about the API lives in `src/api/` and `src/types/api.ts`,

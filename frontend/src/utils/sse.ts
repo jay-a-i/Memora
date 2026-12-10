@@ -13,7 +13,7 @@
 import {
   ApiError,
   buildUrl,
-  extractErrorDetail,
+  extractErrorBody,
   reportUnauthorized,
 } from '../api/client';
 import type { ChatRequestDto, RetrievalSource, StreamEvent } from '../types/api';
@@ -195,14 +195,20 @@ export async function streamChat({ request, signal, onEvent }: StreamChatOptions
 
   if (!response.ok) {
     let detail: string | null = null;
+    let code: string | null = null;
     try {
-      detail = extractErrorDetail(await response.json());
+      const parsed = extractErrorBody(await response.json());
+      detail = parsed.message;
+      code = parsed.code;
     } catch {
       // Fall through to the status message.
     }
     const error = new ApiError(
       detail ?? `The stream request failed (${response.status}).`,
       response.status,
+      false,
+      null,
+      code,
     );
     if (error.isAuthError) reportUnauthorized('/chat/stream');
     throw error;

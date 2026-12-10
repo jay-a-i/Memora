@@ -47,29 +47,41 @@ export function parseRetryAfter(value: string | null): number | null {
   return Math.min(delay, MAX_RETRY_DELAY_MS);
 }
 
+/** Stable action codes the backend may return in a structured `detail`. */
+export const EMAIL_NOT_VERIFIED_CODE = 'email_not_verified';
+
 export class ApiError extends Error {
   readonly status: number;
   /** True when the failure is a connectivity problem rather than an HTTP status. */
   readonly isNetworkError: boolean;
   /** Validated server backoff hint in milliseconds, or null when absent. */
   readonly retryAfterMs: number | null;
+  /** Machine-readable code from the response body, when the backend sends one. */
+  readonly code: string | null;
 
   constructor(
     message: string,
     status: number,
     isNetworkError = false,
     retryAfterMs: number | null = null,
+    code: string | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.isNetworkError = isNetworkError;
     this.retryAfterMs = retryAfterMs;
+    this.code = code;
   }
 
   /** 401 means the session is missing, expired or revoked. */
   get isAuthError(): boolean {
     return this.status === 401;
+  }
+
+  /** The account exists and is signed in, but its email is unconfirmed. */
+  get isEmailNotVerified(): boolean {
+    return this.status === 403 && this.code === EMAIL_NOT_VERIFIED_CODE;
   }
 
   /** 404 means the session/document disappeared or never existed. */
@@ -137,18 +149,27 @@ function buildUrl(path: string, query?: Record<string, string | number | undefin
   return qs ? `${url}?${qs}` : url;
 }
 
+export interface ErrorBody {
+  /** Human-readable text, when the body carries one. */
+  message: string | null;
+  /** Stable code from a structured `detail` object, when present. */
+  code: string | null;
+}
+
 /**
- * Pulls a human-readable message out of a FastAPI error body.
+ * Pulls the message and machine-readable code out of a FastAPI error body.
  *
- * Handles the shapes this backend produces: `{"detail": "..."}` from
- * HTTPException, the list-of-objects form from a 422 validation failure, and
- * the generic `{"detail": "Internal server error."}` fallback.
+ * Handles the shapes this backend produces: `{"detail": "..."}` from a plain
+ * HTTPException, `{"detail": {"code": "...", "message": "..."}}` from a coded
+ * rejection such as an unverified email, the list-of-objects form from a 422
+ * validation failure, and the generic fallback.
  */
-export function extractErrorDetail(body: unknown): string | null {
-  if (typeof body !== 'object' || body === null) return null;
+export function extractErrorBody(body: unknown): ErrorBody {
+  const empty: ErrorBody = { message: null, code: null };
+  if (typeof body !== 'object' || body === null) return empty;
 
   const detail = (body as { detail?: unknown }).detail;
-  if (typeof detail === 'string') return detail;
+  if (typeof detail === 'string') return { message: detail, code: null };
 
   if (Array.isArray(detail)) {
     const messages = detail
@@ -171,16 +192,32 @@ export function extractErrorDetail(body: unknown): string | null {
       })
       .filter((v): v is string => Boolean(v));
 
-    if (messages.length > 0) return messages.join('; ');
+    if (messages.length > 0) return { message: messages.join('; '), code: null };
   }
 
-  return null;
+  if (typeof detail === 'object' && detail !== null) {
+    const entry = detail as { code?: unknown; message?: unknown };
+    return {
+      message: typeof entry.message === 'string' ? entry.message : null,
+      code: typeof entry.code === 'string' ? entry.code : null,
+    };
+  }
+
+  return empty;
+}
+
+/** Backwards-compatible message-only view used by callers that only display text. */
+export function extractErrorDetail(body: unknown): string | null {
+  return extractErrorBody(body).message;
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
   let detail: string | null = null;
+  let code: string | null = null;
   try {
-    detail = extractErrorDetail(await response.json());
+    const parsed = extractErrorBody(await response.json());
+    detail = parsed.message;
+    code = parsed.code;
   } catch {
     // Non-JSON error body; fall through to the status-based message.
   }
@@ -188,19 +225,49 @@ async function toApiError(response: Response): Promise<ApiError> {
   const retryAfterMs = parseRetryAfter(response.headers.get('Retry-After'));
 
   if (response.status === 401) {
-    return new ApiError(detail ?? 'Your session has expired. Please sign in again.', 401);
+    return new ApiError(
+      detail ?? 'Your session has expired. Please sign in again.',
+      401,
+      false,
+      null,
+      code,
+    );
+  }
+  if (response.status === 403) {
+    return new ApiError(
+      detail ?? 'You do not have permission to perform this action.',
+      403,
+      false,
+      null,
+      code,
+    );
   }
   if (response.status === 404) {
-    return new ApiError(detail ?? 'The requested resource was not found.', 404);
+    return new ApiError(
+      detail ?? 'The requested resource was not found.',
+      404,
+      false,
+      null,
+      code,
+    );
   }
   if (response.status === 409) {
     return new ApiError(
       detail ?? 'The conversation is in a state that does not allow this request.',
       409,
+      false,
+      null,
+      code,
     );
   }
   if (response.status === 422) {
-    return new ApiError(detail ?? 'The request contained invalid values.', 422);
+    return new ApiError(
+      detail ?? 'The request contained invalid values.',
+      422,
+      false,
+      null,
+      code,
+    );
   }
   if (response.status === 429) {
     return new ApiError(
@@ -208,6 +275,7 @@ async function toApiError(response: Response): Promise<ApiError> {
       429,
       false,
       retryAfterMs,
+      code,
     );
   }
   if (response.status >= 500) {
@@ -216,6 +284,7 @@ async function toApiError(response: Response): Promise<ApiError> {
       response.status,
       false,
       retryAfterMs,
+      code,
     );
   }
   return new ApiError(
@@ -223,6 +292,7 @@ async function toApiError(response: Response): Promise<ApiError> {
     response.status,
     false,
     retryAfterMs,
+    code,
   );
 }
 

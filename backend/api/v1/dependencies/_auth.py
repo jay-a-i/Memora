@@ -119,8 +119,29 @@ async def get_current_user(pair: tuple[User, UserSession] = Depends(get_current_
     return pair[0]
 
 
+EMAIL_NOT_VERIFIED_CODE: Final[str] = "email_not_verified"
+
+
+async def get_verified_user(user: User = Depends(get_current_user)) -> User:
+    """Require a confirmed email address before spend-bearing actions.
+
+    The code is part of the response body so the frontend can offer the
+    resend action without parsing English text. Reads (history, listings) use
+    ``get_current_user`` instead and stay available to unverified accounts.
+    """
+    if user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": EMAIL_NOT_VERIFIED_CODE,
+                "message": "Verify your email address to use this feature.",
+            },
+        )
+    return user
+
+
 async def enforce_chat_rate_limit(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_verified_user),
 ) -> User:
     """Applies the per-account chat allowances before any LLM work starts."""
     await check_user_rate_limit(
@@ -139,7 +160,7 @@ async def enforce_chat_rate_limit(
 
 
 async def enforce_upload_rate_limit(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_verified_user),
 ) -> User:
     """Applies the per-account upload allowance before a file is persisted."""
     await check_user_rate_limit(

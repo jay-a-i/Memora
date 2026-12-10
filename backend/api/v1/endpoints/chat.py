@@ -26,6 +26,7 @@ from api.v1.dependencies import (
     _store_assistant_turn,
     enforce_chat_rate_limit,
     get_current_user,
+    get_verified_user,
 )
 from api.v1.utils import (
     _checkpoint_answer_for_turn,
@@ -539,7 +540,7 @@ async def chat_stream(
 async def create_session(
     payload: ChatSessionCreateSchema,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
 ) -> ChatSession:
     """Starts a new conversation and returns its generated id."""
     session = ChatSession(

@@ -11,6 +11,7 @@ import { useSessions } from '../hooks/useSessions';
 import { useDocuments } from '../hooks/useDocuments';
 import { useTheme } from '../hooks/useTheme';
 import { SettingsModal } from '../components/settings/SettingsModal';
+import { EmailVerificationNotice } from '../components/auth/EmailVerificationNotice';
 import { readSidebarCollapsed, writeSidebarCollapsed } from '../utils/preferences';
 import type { ChatSessionDto, DocumentDto } from '../types/api';
 
@@ -260,6 +261,8 @@ export function ChatPage() {
           )}
         </header>
 
+        <EmailVerificationNotice required={chat.error?.isEmailNotVerified ?? false} />
+
         {chat.historyError && (
           <div className="px-3 pt-3 sm:px-5">
             <Notice title="Could not load this conversation" onRetry={() => void chat.reload()}>
@@ -268,7 +271,7 @@ export function ChatPage() {
           </div>
         )}
 
-        {chat.error && (
+        {chat.error && !chat.error.isEmailNotVerified && (
           <div className="px-3 pt-3 sm:px-5">
             <Notice
               title={
