@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     # Embeddings
     EMBEDDING_DIMENSIONS: int = Field(gt=0)
     EMBEDDING_BATCH_SIZE: int = Field(gt=0)
+    # The SDK's built-in retries are disabled, so these govern every call.
+    # Retry-After is honored but capped by EMBEDDING_RETRY_MAX_SECONDS so a
+    # large provider value cannot stall an ingestion slot indefinitely.
+    EMBEDDING_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    EMBEDDING_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    EMBEDDING_RETRY_BASE_SECONDS: float = Field(default=1.0, ge=0)
+    EMBEDDING_RETRY_MAX_SECONDS: float = Field(default=8.0, ge=0)
 
     # Ingestion
     MAX_UPLOAD_BYTES: int = Field(gt=0)
