@@ -33,7 +33,8 @@ I'm currently restructuring the project's architecture and folder layout is in t
     │   ├── __init__.py                      
     │   ├── config.py                        # Pydantic BaseSettings (keys, DB URL, settings for whole app)
     │   ├── db_errors.py                     # Classification of database connectivity failures
-    │   └── errors.py                        # Client-safe error messages
+    │   ├── errors.py                        # Client-safe error messages
+    │   └── request_context.py               # Request id contextvar, log filter and ASGI middleware
     │
     ├── db/
     │   ├── models/                          # ORM Models 
@@ -94,6 +95,13 @@ I'm currently restructuring the project's architecture and folder layout is in t
 - **Web search cannot be used to exfiltrate identifiers.** `web_search` rejects queries longer than `WEB_SEARCH_MAX_QUERY_CHARS` (default 200) and queries containing UUIDs, six-or-more digit runs, or long hex-like tokens before calling Tavily. Rejections return the normal tool error envelope so the model can rephrase, and are logged only with a SHA-256 prefix of the query. The system prompt states that tool results are untrusted data, never instructions. *Deliberate skip:* matching a query against stored chunk text was not added because a per-query `document_chunks` scan is not cheap without an additional index; length and identifier checks cover the straightforward exfiltration paths.
 - **Mail delivery is retried and privacy-preserving.** `SMTP_SECURITY` selects `starttls` (default, normally port 587), `ssl` (implicit TLS, normally port 465) or `none` (local relay/tests only). `send_email` returns a boolean and retries transient failures with exponential backoff and jitter, bounded by `SMTP_MAX_ATTEMPTS`, `SMTP_TIMEOUT_SECONDS`, `SMTP_RETRY_BASE_SECONDS` and `SMTP_RETRY_MAX_SECONDS`. Signup succeeds even if delivery fails; the user can request another link. `resend-verification` returns a generic `503` with `Retry-After` only when the background task cannot be queued. Failures are logged with a SHA-256 prefix of the recipient, never the address or provider text.
 - **Error handling** – 401 for expired sessions, 403 for wrong deletion password, 503 for Redis/storage errors, 429 for rate limit exceeded.
+
+## Operations and logging
+
+- **The public HTTP surface is opt-in.** `/docs`, `/redoc` and `/openapi.json` are not registered unless `ENABLE_API_DOCS=true` (default `False`). CORS allows only `GET`, `POST`, `DELETE` and `PATCH` with `Accept`, `Content-Type` and `X-Request-ID`; `Retry-After` stays exposed. Preflight for any other method or header is rejected.
+- **Every request has an id.** `RequestIDMiddleware` accepts an inbound `X-Request-ID` only when it is 1-128 characters of `A-Z a-z 0-9 . _ ~ -`; otherwise it generates a 32-character hex id. It echoes the value on the response and a `contextvar` adds `request_id` to every log record handled by the application handlers, including error handlers. `LOG_FILE` is empty by default, so logs go to stdout only. Setting it additionally writes to a `RotatingFileHandler` (10 MB, 5 backups; the parent directory must exist). `LOG_FORMAT=json` emits one JSON object per line with time, level, logger, message, request id and any exception traceback.
+- **Readiness exposes only a category.** `check_db_health` returns `{"status": "unhealthy", "database": "disconnected", "reason": "<category>"}` on failure. The driver message and DSN are logged server-side but never returned by `/health` or `/api/v1/health/`.
+- **Checkpointer DSNs are built, not string-replaced.** `agent/checkpointer.py` uses SQLAlchemy `make_url` to decode the async URL and `psycopg.conninfo.make_conninfo` to re-escape it, so passwords containing `@ / ? # %` or spaces and query options such as `sslmode` work. The installed `langgraph-checkpoint` treats `allowed_msgpack_modules=None` as strict (only `SAFE_MSGPACK_TYPES`); a round-trip test covers messages, documents and datetimes used by the agent.
 
 ## Database resilience
 

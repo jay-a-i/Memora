@@ -416,6 +416,7 @@ async def test_health_check_reports_a_reason_without_driver_detail():
 
     assert result["status"] == "unhealthy"
     assert result["reason"] == "dns_resolution"
+    assert "error" not in result
     assert "super-secret" not in str(result)
     assert "db.internal" not in str(result)
 

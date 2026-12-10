@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     # when reading X-Forwarded-For. Never use "*" in production.
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
+    # API documentation routes are disabled unless explicitly enabled.
+    # app.openapi() still works in tests and tooling.
+    ENABLE_API_DOCS: bool = False
+    # Empty means stdout only. When set, logs are also written to this path
+    # through a rotating handler (10 MB, 5 backups). Its directory must exist.
+    LOG_FILE: str = ""
+    LOG_FORMAT: Literal["text", "json"] = "text"
+
     # Database
     DATABASE_URL: str
     DB_ECHO: bool
@@ -146,9 +154,9 @@ class Settings(BaseSettings):
             raise ValueError("This API key cannot be empty.")
         return value.strip()
 
-    @field_validator("SMTP_SECURITY", mode="before")
+    @field_validator("SMTP_SECURITY", "LOG_FORMAT", mode="before")
     @classmethod
-    def _normalise_smtp_security(cls, value):
+    def _normalise_choice(cls, value):
         if isinstance(value, str):
             return value.strip().lower()
         return value

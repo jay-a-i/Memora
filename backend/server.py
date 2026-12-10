@@ -1,8 +1,10 @@
 import asyncio
+import json
 import logging
 import socket
 import sys
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, status
@@ -25,19 +27,71 @@ from core import (
     limiter,
     settings,
 )
+from core.request_context import RequestIDLogFilter, RequestIDMiddleware
 from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
 from db import engine
 from db.database import verify_embedding_dimensions
 from schemas import HealthCheckResponse
 from services import StaleIngestionRecovery, shutdown_cleanup_tasks
 
-log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
-console_handler = logging.StreamHandler()
-file_handler = logging.FileHandler(filename="app_logs.log", mode="a", encoding="utf-8")
-console_handler.setFormatter(log_format)
-file_handler.setFormatter(log_format)
 
-logging.basicConfig(level=logging.INFO, handlers=[console_handler, file_handler])
+class JsonLogFormatter(logging.Formatter):
+    """One JSON object per line; the request id is always present."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            "request_id": getattr(record, "request_id", "-"),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _log_formatter() -> logging.Formatter:
+    if settings.LOG_FORMAT == "json":
+        return JsonLogFormatter()
+    return logging.Formatter(
+        "%(asctime)s | %(levelname)s | [%(filename)s] | "
+        "request_id=%(request_id)s | %(message)s"
+    )
+
+
+def build_handlers() -> list[logging.Handler]:
+    """stdout by default; a rotating file only when LOG_FILE is configured."""
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+
+    if settings.LOG_FILE:
+        handlers.append(
+            RotatingFileHandler(
+                settings.LOG_FILE,
+                maxBytes=10 * 1024 * 1024,
+                backupCount=5,
+                encoding="utf-8",
+            )
+        )
+
+    formatter = _log_formatter()
+    for handler in handlers:
+        handler.setFormatter(formatter)
+        handler.addFilter(RequestIDLogFilter())
+    return handlers
+
+
+def configure_logging() -> None:
+    """Attach the application handlers without relying on basicConfig state."""
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+    for handler in build_handlers():
+        root.addHandler(handler)
+
+
+configure_logging()
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +150,11 @@ app = FastAPI(
     title="MEMORA API",
     version=settings.BACKEND_VERSION,
     lifespan=lifespan,
+    # Documentation routes are off unless explicitly enabled. The schema can
+    # still be generated in tests through app.openapi().
+    docs_url="/docs" if settings.ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if settings.ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if settings.ENABLE_API_DOCS else None,
 )
 
 app.state.limiter = limiter
@@ -195,10 +254,16 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    # Exact methods and request headers the browser client uses. Accept is
+    # CORS-safelisted but listed for clarity; Content-Type is required for
+    # JSON and X-Request-ID lets clients correlate a request.
+    allow_methods=["GET", "POST", "DELETE", "PATCH"],
+    allow_headers=["Accept", "Content-Type", "X-Request-ID"],
     expose_headers=["Retry-After"],
 )
+# Outermost middleware: every log line emitted while handling a request,
+# including early 401/413/429/503 responses, carries the same request id.
+app.add_middleware(RequestIDMiddleware)
 
 app.include_router(router, prefix="/api/v1")
 

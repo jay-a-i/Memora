@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from core import classify_database_error, client_message, settings
+from core import classify_database_error, settings
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +141,8 @@ async def check_db_health(session: AsyncSession | None = None) -> dict[str, str]
         result = {
             "status": "unhealthy",
             "database": "disconnected",
-            "error": client_message(e),
+            # Only the stable category is exposed. Driver/provider text stays
+            # in the log above and never reaches a health response.
+            "reason": category or "database_unavailable",
         }
-        if category is not None:
-            result["reason"] = category
         return result
