@@ -33,6 +33,7 @@ dependencies = [
     "limits[redis]>=5.8.0",
     "redis>=5.2.0",
     "slowapi>=0.1.10",
+    "alembic>=1.20.1",
 ]
 
 [dependency-groups]

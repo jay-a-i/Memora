@@ -98,7 +98,10 @@ CREATE TABLE IF NOT EXISTS documents (
     ingestion_lease_expires_at TIMESTAMPTZ,
 
     CONSTRAINT chk_documents_status
-        CHECK (status IN ('PROCESSING', 'COMPLETED', 'FAILED'))
+        CHECK (status IN ('PROCESSING', 'COMPLETED', 'FAILED')),
+
+    CONSTRAINT chk_documents_file_type
+        CHECK (file_type IN ('pdf', 'txt', 'md', 'docx'))
 );
 
 
@@ -138,6 +141,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_auth_tokens_live
 
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires
     ON auth_tokens (expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_id
+    ON auth_tokens (user_id);
 
 
 -- Chat sessions

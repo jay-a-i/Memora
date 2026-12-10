@@ -45,8 +45,8 @@ I'm currently restructuring the project's architecture and folder layout is in t
     │   ├── __init__.py                      
     │   ├── database.py                      # SQLAlchemy async engine/session
     │   ├── migrations/
-    │   │   └── 001_add_ingestion_lease.sql  # Additive migration for existing databases
-    │   └── schema.sql                       # SQL Database reference schema
+    │   │   └── 001_add_ingestion_lease.sql  # Historical pre-Alembic migration
+    │   └── schema.sql                       # Readable snapshot, kept in sync with Alembic
     │
     ├── schemas/                             # Pydantic API schemas for request/response
     │   ├── __init__.py       
@@ -139,15 +139,39 @@ I'm currently restructuring the project's architecture and folder layout is in t
 
 A cancelled status write leaves the document `PROCESSING` with its lease, so the next process can recover it. A cancelled cleanup task never deletes a source it has not already proven safe. Conversion threads are daemon threads: a thread that outlives the timeout cannot keep the process alive, and its lease remains recoverable. Shutdown is safe to call repeatedly.
 
-### Schema migration for existing databases
+### Database migrations
 
-New databases can apply `db/schema.sql` directly. Existing databases need the additive migration:
+Alembic is authoritative from the `0001_baseline` revision onward. `db/schema.sql` stays in the repository as a readable snapshot for fresh installations and is updated in the same commit as any schema change; it is not an alternative migration path. The application **never** runs migrations on startup.
+
+`alembic/env.py` derives a synchronous `postgresql+psycopg` URL from `DATABASE_URL` with SQLAlchemy's `make_url`, so credentials, special characters and query parameters are preserved. Run commands from `backend/` with the project environment loaded (the same `app.env` the API reads).
+
+Fresh database, no tables yet:
 
 ```bash
-psql "$DATABASE_URL" -f db/migrations/001_add_ingestion_lease.sql
+cd backend
+alembic upgrade head
 ```
 
-It adds `updated_at`, `ingestion_attempt_id` and `ingestion_lease_expires_at`, creates a partial lease index, and gives pre-existing `PROCESSING` rows a five-minute grace period so a rolling deployment does not steal work from the old version. It does not delete or rewrite document content. Apply it before starting this version; the application does not run migrations automatically.
+Existing database created from `db/schema.sql` (optionally with `001_add_ingestion_lease.sql`) already has the baseline schema. Stamp it so Alembic knows that, then apply later revisions:
+
+```bash
+cd backend
+alembic stamp 0001_baseline
+alembic upgrade head        # applies 0002_file_type_and_auth_token_index
+```
+
+`0002` adds the `chk_documents_file_type` check (`pdf`, `txt`, `md`, `docx` — matching `ALLOWED_EXTENSIONS` without dots) and the `idx_auth_tokens_user_id` index used by token purge and per-user lookups. If an existing row has an unsupported `file_type`, the migration fails instead of silently keeping data the API cannot produce; correct those rows first.
+
+Useful checks:
+
+```bash
+cd backend
+alembic current
+alembic history
+alembic upgrade head --sql    # offline SQL preview
+```
+
+The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chunks.embedding` column type and refuses to start on a mismatch. If a model change alters the width, write a migration that recreates the column and its HNSW index rather than editing an already-applied revision.
 
 ## Tool results and sources
 

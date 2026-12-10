@@ -27,6 +27,7 @@ from core import (
 )
 from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
 from db import engine
+from db.database import verify_embedding_dimensions
 from schemas import HealthCheckResponse
 from services import StaleIngestionRecovery, shutdown_cleanup_tasks
 
@@ -44,6 +45,11 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
+        # Refuse to start against a schema whose vector width disagrees with
+        # EMBEDDING_DIMENSIONS. This is a check only: migrations never run on
+        # startup and must be applied explicitly.
+        await verify_embedding_dimensions()
+
         saver = await checkpointer_manager.start()
 
         if saver is None:

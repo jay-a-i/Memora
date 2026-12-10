@@ -62,6 +62,11 @@ class Document(Base):
         CheckConstraint(
             "status IN ('PROCESSING', 'COMPLETED', 'FAILED')", name="chk_documents_status"
         ),
+        # Stored without the leading dot; mirrors ALLOWED_EXTENSIONS and
+        # migration 0002.
+        CheckConstraint(
+            "file_type IN ('pdf', 'txt', 'md', 'docx')", name="chk_documents_file_type"
+        ),
     )
 
 
