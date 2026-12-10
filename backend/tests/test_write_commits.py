@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
 import db.database as database
 from api.v1.endpoints.chat import delete_session, rename_session
@@ -118,6 +118,21 @@ async def test_deleting_a_session_commits_before_returning():
     assert db.deleted == [chat_session]
     assert db.commits == 1
     assert request.app.state.checkpointer.deleted_threads == [str(chat_session.id)]
+
+
+async def test_deleting_a_missing_session_leaves_the_checkpoint_thread_alone():
+    user = make_user()
+    session_id = uuid.uuid4()
+    db = FakeDB(lambda statement: FakeResult([]))
+    request = _request_with_checkpointer()
+
+    with pytest.raises(HTTPException) as raised:
+        await delete_session(session_id, request, current_user=user, db=db)
+
+    assert raised.value.status_code == 404
+    assert request.app.state.checkpointer.deleted_threads == []
+    assert db.deleted == []
+    assert db.commits == 0
 
 
 async def test_deleting_a_document_commits_before_cleanup(monkeypatch):

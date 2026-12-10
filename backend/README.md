@@ -195,6 +195,11 @@ alembic upgrade head --sql    # offline SQL preview
 
 The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chunks.embedding` column type and refuses to start on a mismatch. If a model change alters the width, write a migration that recreates the column and its HNSW index rather than editing an already-applied revision.
 
+## Housekeeping
+
+- **Auth tokens are purged on a timer.** `AuthTokenPurger` deletes used or expired `auth_tokens` rows at startup and then every `AUTH_TOKEN_PURGE_INTERVAL_SECONDS` (default `3600`). Each pass removes at most `AUTH_TOKEN_PURGE_BATCH_SIZE` rows (default `1000`), so the first run cannot hold one huge transaction. Correctness does not depend on the purge: `consume_auth_token` already requires `used_at IS NULL` and `expires_at > now()`. Migration `0002` adds the plain `auth_tokens(user_id)` index used by purge and per-user lookups.
+- **Deleting a session removes its checkpoint thread.** `DELETE /chat/sessions/{id}` calls `checkpointer.adelete_thread(thread_id_for(session_id))` before deleting the row and committing. A missing or foreign session returns `404` without touching the checkpointer, so a guessed id cannot delete another user's checkpoint. Tests cover both the cleanup call and the 404 path.
+
 ## Tool results and sources
 
 - Every tool returns a JSON envelope with `status: "ok" | "empty" | "error"`. The model is instructed to interpret the envelope and never quote it.

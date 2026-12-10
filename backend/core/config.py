@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     # automatically; values above 1 only trigger a startup warning and are not
     # a supported way to scale.
     WEB_CONCURRENCY: int = Field(default=1, ge=1)
+    # Used or expired rows are deleted in bounded batches. The interval only
+    # controls housekeeping; token validation never depends on the purge.
+    AUTH_TOKEN_PURGE_INTERVAL_SECONDS: int = Field(default=3600, ge=60)
+    AUTH_TOKEN_PURGE_BATCH_SIZE: int = Field(default=1000, ge=1, le=10000)
     # Untrusted parser and spend limits. A document that exceeds one of these
     # is marked FAILED with a client-safe message that states the limit.
     MAX_PDF_PAGES: int = Field(default=500, ge=1)

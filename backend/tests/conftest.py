@@ -74,6 +74,8 @@ TEST_ENV = {
     "INGEST_RECOVERY_INTERVAL_SECONDS": "60",
     "INGEST_SHUTDOWN_TIMEOUT_SECONDS": "10",
     "WEB_CONCURRENCY": "1",
+    "AUTH_TOKEN_PURGE_INTERVAL_SECONDS": "3600",
+    "AUTH_TOKEN_PURGE_BATCH_SIZE": "1000",
     "UPLOAD_DIR": "temp_uploads",
     "ALLOWED_EXTENSIONS": '[".pdf", ".txt", ".md", ".docx"]',
     "EXTRACT_IMAGES": "false",

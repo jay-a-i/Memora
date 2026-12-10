@@ -32,7 +32,11 @@ from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
 from db import engine
 from db.database import verify_embedding_dimensions
 from schemas import HealthCheckResponse
-from services import StaleIngestionRecovery, shutdown_cleanup_tasks
+from services import (
+    AuthTokenPurger,
+    StaleIngestionRecovery,
+    shutdown_cleanup_tasks,
+)
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -127,6 +131,10 @@ async def lifespan(app: FastAPI):
         app.state.ingestion_recovery = recovery
         await recovery.start()
 
+        token_purger = AuthTokenPurger()
+        app.state.auth_token_purger = token_purger
+        await token_purger.start()
+
         logger.info(
             "Database budget per process: API pool %s + overflow %s, "
             "checkpointer pool %s, ingestion concurrency %s.",
@@ -140,6 +148,10 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
+        token_purger = getattr(app.state, "auth_token_purger", None)
+        if token_purger is not None:
+            await token_purger.stop()
+
         recovery = getattr(app.state, "ingestion_recovery", None)
         if recovery is not None:
             await recovery.stop()
