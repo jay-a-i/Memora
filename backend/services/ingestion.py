@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -1043,6 +1044,13 @@ class StaleIngestionRecovery:
             # readiness already reports that state and the next pass retries.
             logger.exception("Initial stale ingestion recovery pass failed")
 
+        try:
+            await self.sweep_orphaned_uploads()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Initial upload orphan sweep failed")
+
         self._loop_task = asyncio.create_task(self._run_forever())
 
     async def stop(self) -> None:
@@ -1087,6 +1095,7 @@ class StaleIngestionRecovery:
             await asyncio.sleep(self.interval_seconds)
             try:
                 await self.run_once()
+                await self.sweep_orphaned_uploads()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -1183,6 +1192,69 @@ class StaleIngestionRecovery:
                 for row in rows
                 if row[2] is not None
             ]
+
+    async def sweep_orphaned_uploads(self) -> int:
+        """Removes temporary ingestion files with no PROCESSING document row.
+
+        A crash can leave three kinds of files behind: a source written before
+        its database row was committed, a source whose row is already
+        terminal, and conversion output from an interrupted attempt. The
+        source of a ``PROCESSING`` row is deliberately kept because recovery
+        needs it.
+
+        Only entries older than ``UPLOAD_ORPHAN_MAX_AGE_SECONDS`` are
+        considered, so a file that is being written by an in-flight upload
+        (whose row may not be committed yet) is never touched. Every file name
+        starts with the document UUID, which is the only part inspected.
+
+        Returns the number of entries removed. A removal failure is logged and
+        retried on the next pass.
+        """
+        if self._stopping or not os.path.isdir(self.upload_dir):
+            return 0
+
+        cutoff = time.time() - settings.UPLOAD_ORPHAN_MAX_AGE_SECONDS
+        candidates: dict[uuid.UUID, list[str]] = {}
+        with os.scandir(self.upload_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if len(name) < 38 or name[36] != "_":
+                    continue
+                try:
+                    document_id = uuid.UUID(name[:36])
+                except ValueError:
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                        continue
+                except OSError:
+                    continue
+                candidates.setdefault(document_id, []).append(entry.path)
+
+        if not candidates:
+            return 0
+
+        async with self.session_factory() as db_session:
+            result = await db_session.execute(
+                select(Document.id).where(
+                    Document.id.in_(list(candidates)),
+                    Document.status == DocumentStatus.PROCESSING.value,
+                )
+            )
+            active = {row[0] for row in result.all()}
+
+        orphaned = [
+            path
+            for document_id, paths in candidates.items()
+            if document_id not in active
+            for path in paths
+        ]
+        if not orphaned:
+            return 0
+
+        ProcessFile._cleanup(orphaned)
+        logger.info("Removed %d orphaned upload path(s)", len(orphaned))
+        return len(orphaned)
 
     async def _mark_recovery_failed(
         self,

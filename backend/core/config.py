@@ -112,6 +112,11 @@ class Settings(BaseSettings):
     # file cleanup. A worker thread that is still converting cannot be killed;
     # after this timeout the lease remains recoverable on the next start.
     INGEST_SHUTDOWN_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
+    # This backend assumes one process: SessionLock, the ingestion limiter and
+    # the in-process recovery loop are not shared. Uvicorn reads WEB_CONCURRENCY
+    # automatically; values above 1 only trigger a startup warning and are not
+    # a supported way to scale.
+    WEB_CONCURRENCY: int = Field(default=1, ge=1)
     # Untrusted parser and spend limits. A document that exceeds one of these
     # is marked FAILED with a client-safe message that states the limit.
     MAX_PDF_PAGES: int = Field(default=500, ge=1)
@@ -122,6 +127,10 @@ class Settings(BaseSettings):
     MAX_DOCX_COMPRESSION_RATIO: int = Field(default=100, ge=1)
     # Bounds Cohere spend and row count for one upload.
     MAX_CHUNKS_PER_DOCUMENT: int = Field(default=5000, ge=1)
+    # The recovery loop removes files in UPLOAD_DIR older than this that have
+    # no PROCESSING document row. Covers a crash between persisting a file and
+    # committing its row, and conversion output left by an interrupted attempt.
+    UPLOAD_ORPHAN_MAX_AGE_SECONDS: int = Field(default=86400, ge=60)
     UPLOAD_DIR: str
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool

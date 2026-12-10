@@ -98,6 +98,14 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.WEB_CONCURRENCY > 1:
+        logger.warning(
+            "WEB_CONCURRENCY=%s but this backend assumes exactly one worker: "
+            "SessionLock, the ingestion limiter and the recovery loop are "
+            "process-local. Use more containers only after redesigning them.",
+            settings.WEB_CONCURRENCY,
+        )
+
     try:
         # Refuse to start against a schema whose vector width disagrees with
         # EMBEDDING_DIMENSIONS. This is a check only: migrations never run on
