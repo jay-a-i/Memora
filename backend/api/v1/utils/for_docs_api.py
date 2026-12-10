@@ -12,6 +12,18 @@ _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
 MAX_FILENAME_LEN = 200
 
+# One bounded read/write unit. This is not a second upload limit; the limit is
+# still settings.MAX_UPLOAD_BYTES. It only keeps the application buffer small.
+UPLOAD_READ_CHUNK_SIZE = 1024 * 1024
+
+
+class UploadTooLargeError(Exception):
+    """The streamed upload exceeded the configured maximum size."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        super().__init__(f"Upload exceeds the {max_bytes}-byte limit.")
+
 
 def _safe_filename(filename: str) -> str:
     """
@@ -61,12 +73,38 @@ def clamp_page(limit: int, offset: int, maximum: int) -> tuple[int, int]:
     return max(1, min(limit, maximum)), max(offset, 0)
 
 
-def _persist_upload(
+async def _persist_upload_stream(
+    upload,
     upload_dir: str,
     file_path: str,
-    contents: bytearray,
-) -> None:
-    os.makedirs(upload_dir, exist_ok=True)
+    max_bytes: int,
+) -> int:
+    """Streams an UploadFile to disk without buffering the whole file.
 
-    with open(file_path, "wb") as f:
-        f.write(contents)
+    Each bounded chunk is written before the next read. The size limit is
+    enforced against the running total, so an oversized upload is rejected
+    before its excess bytes are written. Any failure or cancellation removes
+    the partial destination file before the exception is re-raised.
+    """
+    os.makedirs(upload_dir, exist_ok=True)
+    total = 0
+
+    try:
+        with open(file_path, "wb") as destination:
+            while True:
+                chunk = await upload.read(UPLOAD_READ_CHUNK_SIZE)
+                if not chunk:
+                    break
+
+                total += len(chunk)
+                if total > max_bytes:
+                    raise UploadTooLargeError(max_bytes)
+
+                destination.write(chunk)
+    except BaseException:
+        # CancelledError is a BaseException; the partial file must not survive
+        # a cancelled request either.
+        _discard_partial_upload(file_path)
+        raise
+
+    return total

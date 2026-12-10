@@ -596,6 +596,167 @@ async def test_failed_status_write_keeps_the_source_for_recovery(tmp_path):
     assert upload.exists()
 
 
+def _blocked_pdf_processor(controller):
+    started = threading.Event()
+    release = threading.Event()
+    paths: dict[str, Path] = {}
+
+    def converter(file_path, *, output_md, image_dir, extract_images):
+        paths["upload"] = Path(file_path)
+        paths["markdown"] = Path(output_md)
+        paths["images"] = Path(image_dir)
+        started.set()
+        release.wait(timeout=10)
+        paths["markdown"].write_text("# converted", encoding="utf-8")
+        paths["images"].mkdir(parents=True, exist_ok=True)
+        return {"output_md": output_md}
+
+    processor = ProcessFile(
+        doc_converter=converter,
+        chunker=lambda path: [_chunk()],
+        embedder=_embed_texts,
+        session_factory=controller.factory,
+        limiter=IngestionLimiter(2),
+    )
+    return processor, started, release, paths
+
+
+async def test_cancelled_attempt_removes_source_after_document_deletion(tmp_path):
+    doc = _document()
+    doc.filename = "report.pdf"
+    attempt = uuid.uuid4()
+    doc.ingestion_attempt_id = attempt
+    controller = SessionController(doc)
+    processor, started, release, paths = _blocked_pdf_processor(controller)
+    upload = _write_upload(tmp_path, suffix=".pdf")
+
+    task = asyncio.create_task(
+        processor.upload_file(
+            str(upload),
+            document_id=uuid.uuid4(),
+            attempt_id=attempt,
+        )
+    )
+    await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=5)
+
+    # The deletion endpoint removed the row while the conversion thread still
+    # held the source open. The status update now matches no row.
+    controller.document = None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    await wait_for_cleanup_tasks()
+    # Cleanup is idempotent and must not fail on a second pass.
+    await wait_for_cleanup_tasks()
+
+    assert not upload.exists()
+    assert not paths["markdown"].exists()
+    assert not paths["images"].exists()
+
+
+async def test_cancelled_attempt_keeps_source_owned_by_a_newer_attempt(tmp_path):
+    doc = _document()
+    doc.filename = "report.pdf"
+    attempt = uuid.uuid4()
+    doc.ingestion_attempt_id = attempt
+    controller = SessionController(doc)
+    processor, started, release, paths = _blocked_pdf_processor(controller)
+    upload = _write_upload(tmp_path, suffix=".pdf")
+    newer_attempt = uuid.uuid4()
+
+    task = asyncio.create_task(
+        processor.upload_file(
+            str(upload),
+            document_id=uuid.uuid4(),
+            attempt_id=attempt,
+        )
+    )
+    await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=5)
+
+    doc.ingestion_attempt_id = newer_attempt
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    await wait_for_cleanup_tasks()
+
+    # The newer attempt still needs the shared source; only this attempt's
+    # private conversion output may be removed.
+    assert upload.exists()
+    assert not paths["markdown"].exists()
+    assert not paths["images"].exists()
+
+
+async def test_cancelled_attempt_keeps_source_when_ownership_check_fails(tmp_path):
+    doc = _document()
+    doc.filename = "report.pdf"
+    attempt = uuid.uuid4()
+    doc.ingestion_attempt_id = attempt
+    controller = SessionController(doc)
+    processor, started, release, paths = _blocked_pdf_processor(controller)
+    upload = _write_upload(tmp_path, suffix=".pdf")
+
+    task = asyncio.create_task(
+        processor.upload_file(
+            str(upload),
+            document_id=uuid.uuid4(),
+            attempt_id=attempt,
+        )
+    )
+    await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=5)
+
+    # The first SELECT was the filename read; the next one is the cleanup
+    # ownership check.
+    controller.fail_select_on = 2
+    controller.select_error = RuntimeError("database unavailable")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    await wait_for_cleanup_tasks()
+
+    assert upload.exists()
+    assert not paths["markdown"].exists()
+    assert not paths["images"].exists()
+
+
+async def test_cancelled_attempt_keeps_source_when_status_write_fails(tmp_path):
+    doc = _document()
+    doc.filename = "report.pdf"
+    attempt = uuid.uuid4()
+    doc.ingestion_attempt_id = attempt
+    controller = SessionController(doc)
+    controller.fail_update = RuntimeError("status database is unavailable")
+    processor, started, release, paths = _blocked_pdf_processor(controller)
+    upload = _write_upload(tmp_path, suffix=".pdf")
+
+    task = asyncio.create_task(
+        processor.upload_file(
+            str(upload),
+            document_id=uuid.uuid4(),
+            attempt_id=attempt,
+        )
+    )
+    await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    await wait_for_cleanup_tasks()
+
+    # The row is still PROCESSING under this attempt; recovery needs the file.
+    assert doc.status == "PROCESSING"
+    assert doc.ingestion_attempt_id == attempt
+    assert upload.exists()
+    assert not paths["markdown"].exists()
+    assert not paths["images"].exists()
+
+
 async def test_cancellation_during_database_write_still_cleans_up(tmp_path):
     doc = _document()
     controller = SessionController(doc)

@@ -139,6 +139,9 @@ least one document is `PROCESSING`, and stops as soon as the list is quiescent.
   non-integer and past-date values are ignored or treated as zero, and every
   delay is capped at 60 seconds. The backend's database/Redis `503` responses
   send `Retry-After: 5`, so a client no longer retries sooner than requested.
+  The backend also sends `Access-Control-Expose-Headers: Retry-After`; without
+  that CORS header the browser would hide `Retry-After` from JavaScript even
+  though the response contains it.
 - **Auth expiry is different from an outage.** A `401` stops automatic polling
   and is handed to `AuthProvider`, which returns the user to sign-in. A `503`
   or network error keeps the session and shows "Documents are temporarily

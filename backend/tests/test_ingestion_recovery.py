@@ -91,6 +91,27 @@ class FakeProcessor:
         return "SUCCESS"
 
 
+class BlockingProcessor:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def upload_file(
+        self,
+        file_path: str,
+        document_id: uuid.UUID | str | None = None,
+        attempt_id: uuid.UUID | str | None = None,
+        **kwargs,
+    ) -> str:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return "SUCCESS"
+
+
 def _recovery(controller: RecoveryController, processor: FakeProcessor, upload_dir) -> StaleIngestionRecovery:
     return StaleIngestionRecovery(
         session_factory=controller.factory,
@@ -244,6 +265,43 @@ async def test_a_new_instance_recovers_a_row_left_processing(tmp_path):
 
     assert len(processor.calls) == 1
     assert processor.calls[0][1:] == (document_id, attempt_id)
+
+
+async def test_stop_cancels_an_active_recovery_worker(tmp_path):
+    document_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    filename = "report.pdf"
+    (tmp_path / f"{document_id}_{filename}").write_text("pdf", encoding="utf-8")
+    controller = RecoveryController([[(document_id, filename, attempt_id)]])
+    processor = BlockingProcessor()
+    recovery = _recovery(controller, processor, tmp_path)
+
+    await recovery.start()
+    await asyncio.wait_for(processor.started.wait(), timeout=5)
+    await recovery.stop()
+
+    assert processor.cancelled
+    assert recovery._worker_tasks == set()
+    assert recovery._loop_task is None
+
+    # Repeated shutdown must be safe.
+    await recovery.stop()
+
+
+async def test_stopping_recovery_does_not_start_new_workers(tmp_path):
+    document_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    filename = "report.pdf"
+    (tmp_path / f"{document_id}_{filename}").write_text("pdf", encoding="utf-8")
+    controller = RecoveryController([[(document_id, filename, attempt_id)]])
+    processor = FakeProcessor()
+    recovery = _recovery(controller, processor, tmp_path)
+    recovery._stopping = True
+
+    claimed = await recovery.run_once()
+
+    assert claimed == []
+    assert processor.calls == []
 
 
 async def test_start_runs_one_pass_and_stop_cancels_the_loop(tmp_path):

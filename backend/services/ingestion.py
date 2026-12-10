@@ -5,6 +5,7 @@ import os
 import shutil
 import threading
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
 from sqlalchemy import delete, func, or_, select, update
@@ -87,43 +88,93 @@ class IngestionLimiter:
 ingestion_limiter = IngestionLimiter()
 
 
+def _resolve_worker_future(
+    loop: asyncio.AbstractEventLoop,
+    future: asyncio.Future,
+    *,
+    result=None,
+    error: BaseException | None = None,
+) -> None:
+    """Delivers a worker result to the event loop, or logs a late failure."""
+
+    def resolve() -> None:
+        if future.done():
+            # The awaiting task was cancelled. Its thread may still fail; do
+            # not lose that exception silently.
+            if error is not None:
+                logger.error(
+                    "Blocking ingestion worker failed after cancellation",
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+            return
+
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    try:
+        loop.call_soon_threadsafe(resolve)
+    except RuntimeError:
+        # The loop is already closed. The awaiting task is gone, but a real
+        # worker failure should still be visible in the log.
+        if error is not None:
+            logger.error(
+                "Blocking ingestion worker failed after event-loop shutdown",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+
 class _BlockingWorker:
-    """A thread-backed operation plus a signal that the thread has finished.
+    """A daemon-thread operation plus a signal that the thread has finished.
 
     Cancelling the awaiting task does not stop the thread. The event lets the
     deferred cleanup path wait until the thread can no longer be touching the
-    temporary files it was given.
+    temporary files it was given. The thread is a daemon so a conversion that
+    outlives the shutdown timeout cannot keep the process alive; the document
+    lease remains recoverable.
     """
 
     __slots__ = ("task", "finished")
 
-    def __init__(self, task: asyncio.Task, finished: threading.Event) -> None:
+    def __init__(self, task: asyncio.Future, finished: threading.Event) -> None:
         self.task = task
         self.finished = finished
 
     @classmethod
     def start(cls, func, *args, **kwargs) -> "_BlockingWorker":
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
         finished = threading.Event()
 
         def run():
             try:
-                return func(*args, **kwargs)
+                result = func(*args, **kwargs)
+            except BaseException as error:
+                _resolve_worker_future(loop, future, error=error)
+            else:
+                _resolve_worker_future(loop, future, result=result)
             finally:
                 finished.set()
 
-        task = asyncio.create_task(asyncio.to_thread(run))
-        return cls(task, finished)
+        thread = threading.Thread(
+            target=run,
+            name="memora-ingestion",
+            daemon=True,
+        )
+        thread.start()
+        return cls(future, finished)
 
 
 class _CleanupPlan:
     """What a detached cleanup may remove, and when that is known to be safe.
 
     Attempt-specific conversion output can always be removed once the worker
-    thread finishes. The shared upload must wait until the attempt has recorded
-    a terminal status; otherwise a recovering attempt may still be reading it.
+    thread finishes. The shared upload is removed only after the latest
+    authoritative document state says it is no longer needed.
     """
 
-    __slots__ = ("decided", "remove_source", "source_path", "temp_paths", "workers")
+    __slots__ = ("decided", "source_decision", "source_path", "temp_paths", "workers")
 
     def __init__(
         self,
@@ -131,12 +182,12 @@ class _CleanupPlan:
         temp_paths: list[str],
         source_path: str,
         workers: list[threading.Event],
-        remove_source: bool,
+        source_decision: Callable[[], Awaitable[bool]],
     ) -> None:
         self.temp_paths = temp_paths
         self.source_path = source_path
         self.workers = workers
-        self.remove_source = remove_source
+        self.source_decision = source_decision
         self.decided = asyncio.Event()
 
 
@@ -158,15 +209,49 @@ def _background_done(task: asyncio.Task) -> None:
         )
 
 
+def _cleanup_done(task: asyncio.Task) -> None:
+    _CLEANUP_TASKS.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error(
+            "Detached ingestion cleanup failed",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+
+
+async def _wait_for_worker(finished: threading.Event) -> None:
+    """Waits for a worker without creating another executor thread.
+
+    A polling wait is cancellable, so shutdown can stop the cleanup task even
+    if the conversion thread is still running.
+    """
+    while not finished.is_set():
+        await asyncio.sleep(0.05)
+
+
 async def _run_detached_cleanup(plan: _CleanupPlan) -> None:
     """Waits for the worker and the ownership decision, then removes files."""
     for finished in plan.workers:
-        if not finished.is_set():
-            await asyncio.to_thread(finished.wait)
+        await _wait_for_worker(finished)
     await plan.decided.wait()
 
+    try:
+        remove_source = await plan.source_decision()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # A database that cannot confirm ownership must never cause deletion.
+        logger.warning(
+            "Could not determine cleanup ownership for %s",
+            plan.source_path,
+            exc_info=True,
+        )
+        remove_source = False
+
     paths = list(plan.temp_paths)
-    if plan.remove_source:
+    if remove_source:
         paths.append(plan.source_path)
     # Deletion can be slow on network filesystems; keep it off the event loop.
     await asyncio.to_thread(ProcessFile._cleanup, paths)
@@ -176,16 +261,66 @@ def _defer_cleanup(plan: _CleanupPlan) -> None:
     """Schedules cleanup after cancellation without blocking the canceller."""
     task = asyncio.create_task(_run_detached_cleanup(plan))
     _CLEANUP_TASKS.add(task)
-    task.add_done_callback(_CLEANUP_TASKS.discard)
+    task.add_done_callback(_cleanup_done)
 
 
-async def wait_for_cleanup_tasks() -> None:
-    """Test/diagnostic hook: waits for deferred cleanup and status writes."""
+async def wait_for_cleanup_tasks(timeout: float | None = None) -> bool:
+    """Waits for deferred cleanup and status writes.
+
+    Returns ``True`` when every tracked task finished, or ``False`` when the
+    optional timeout expired. The caller decides whether to cancel outstanding
+    tasks; tests use the no-timeout form.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+
     while _CLEANUP_TASKS or _BACKGROUND_TASKS:
-        await asyncio.gather(
-            *(list(_CLEANUP_TASKS) + list(_BACKGROUND_TASKS)),
-            return_exceptions=True,
-        )
+        tasks = list(_CLEANUP_TASKS | _BACKGROUND_TASKS)
+        if deadline is None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            continue
+
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+
+        done, _ = await asyncio.wait(tasks, timeout=remaining)
+        for task in done:
+            if not task.cancelled():
+                # Observe the exception; the done callback also logs it.
+                task.exception()
+
+    return True
+
+
+async def shutdown_cleanup_tasks(timeout: float) -> None:
+    """Finishes detached ingestion work before database resources are closed.
+
+    Tasks that do not finish within the timeout are cancelled. A cancelled
+    cleanup task never deletes a file it has not already proven safe, and a
+    cancelled status write leaves the document lease recoverable.
+    """
+    try:
+        if await wait_for_cleanup_tasks(timeout):
+            return
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # Shutdown must still make progress; cancel what remains below.
+        logger.exception("Failed while waiting for ingestion tasks during shutdown")
+
+    pending = list(_CLEANUP_TASKS | _BACKGROUND_TASKS)
+    if not pending:
+        return
+
+    logger.warning(
+        "Shutdown timeout after %.1fs: cancelling %d outstanding ingestion task(s)",
+        timeout,
+        len(pending),
+    )
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
 
 class ProcessFile:
@@ -291,28 +426,17 @@ class ProcessFile:
                 workers=[
                     worker.finished for worker in workers if not worker.finished.is_set()
                 ],
-                # For a fenced attempt, the status-write result decides whether
-                # the shared source can go; keep it until then.
-                remove_source=remove_source if attempt is None else False,
+                source_decision=self._cleanup_source_decision(document_id, attempt),
             )
             _defer_cleanup(plan)
 
-            if document_id is None or attempt is None:
+            if document_id is None:
                 plan.decided.set()
-                if document_id is not None:
-                    try:
-                        await self._mark_failed_best_effort(
-                            document_id,
-                            INGESTION_INTERRUPTED_MESSAGE,
-                            attempt_id=attempt,
-                        )
-                    except asyncio.CancelledError:
-                        # Cleanup is already scheduled. The row stays
-                        # PROCESSING and lease recovery will settle it.
-                        pass
             else:
-                # The status write may outlive this cancelled coroutine. Its
-                # completion decides whether recovery can still need the file.
+                # The status write may outlive this cancelled coroutine. The
+                # cleanup decision is made from the database state after this
+                # write, not from its boolean result: False can mean deleted,
+                # terminal, or owned by a newer attempt.
                 mark_task = asyncio.create_task(
                     self._mark_failed(
                         document_id,
@@ -323,11 +447,7 @@ class ProcessFile:
                 _track_background(mark_task)
 
                 def settle(task: asyncio.Task) -> None:
-                    try:
-                        if not task.cancelled() and task.exception() is None:
-                            plan.remove_source = bool(task.result())
-                    finally:
-                        plan.decided.set()
+                    plan.decided.set()
 
                 mark_task.add_done_callback(settle)
                 try:
@@ -338,8 +458,7 @@ class ProcessFile:
                     pass
                 except Exception:
                     # The write failed; it is already tracked/logged and the
-                    # detached cleanup will keep the source for recovery. The
-                    # task's own cancellation still propagates below.
+                    # detached cleanup will query the row before deciding.
                     pass
             raise
 
@@ -693,18 +812,45 @@ class ProcessFile:
             await db_session.commit()
             return bool(result.rowcount)
 
+    def _cleanup_source_decision(
+        self,
+        document_id: uuid.UUID | str | None,
+        attempt_id: uuid.UUID | None,
+    ) -> Callable[[], Awaitable[bool]]:
+        """Builds the deferred cleanup decision for a cancelled attempt."""
+
+        async def decide() -> bool:
+            if document_id is None:
+                return True
+            try:
+                parsed_id = uuid.UUID(str(document_id))
+            except ValueError:
+                return True
+            return await self._source_removal_allowed(
+                parsed_id,
+                attempt_id,
+                require_terminal=True,
+            )
+
+        return decide
+
     async def _source_removal_allowed(
         self,
         document_id: uuid.UUID,
         attempt_id: uuid.UUID | None,
+        *,
+        require_terminal: bool = False,
     ) -> bool:
-        """Whether no other live attempt can still be reading the shared upload.
+        """Whether no live attempt can still need the shared upload.
 
-        The document row being deleted or terminal is conclusive. A PROCESSING
-        row is safe only when this attempt still owns it (in which case it is
-        ending and no recovery can have claimed it). If the answer cannot be
-        obtained, the source is kept: a leaked temporary file is preferable to
-        deleting a file a recovering worker is reading.
+        A deleted or terminal row is conclusive. A PROCESSING row is never
+        safe for cancellation cleanup: it may still be owned by this attempt
+        after a failed status write, or by a newer recovery attempt. The
+        non-cancellation failure path can pass ``require_terminal=False``
+        because it has already established that this attempt no longer owns
+        the row. If the answer cannot be obtained, the source is kept: a
+        leaked temporary file is preferable to deleting a file a recovering
+        worker is reading.
         """
         try:
             async with self.session_factory() as db_session:
@@ -726,6 +872,8 @@ class ProcessFile:
             return True
         if document.status != DocumentStatus.PROCESSING.value:
             return True
+        if require_terminal:
+            return False
         return (
             attempt_id is not None
             and document.ingestion_attempt_id == attempt_id
@@ -872,12 +1020,14 @@ class StaleIngestionRecovery:
         self.batch_size = batch_size
         self._loop_task: asyncio.Task | None = None
         self._worker_tasks: set[asyncio.Task] = set()
+        self._stopping = False
 
     async def start(self) -> None:
         """Runs one recovery pass, then polls until ``stop`` is called."""
         if self._loop_task is not None:
             return
 
+        self._stopping = False
         try:
             await self.run_once()
         except asyncio.CancelledError:
@@ -890,23 +1040,41 @@ class StaleIngestionRecovery:
         self._loop_task = asyncio.create_task(self._run_forever())
 
     async def stop(self) -> None:
+        """Stops the recovery loop and every recovered pipeline.
+
+        Safe to call repeatedly. A worker cancelled here leaves its lease in
+        place; the next process can recover the row if its status write did not
+        finish.
+        """
+        self._stopping = True
+
         task = self._loop_task
         self._loop_task = None
-        if task is None:
-            return
-
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
         # Recovered pipelines are separate tasks. Cancel them before the
         # lifespan disposes the engine; any status write that cannot finish is
         # protected by the row's lease and will be recovered on next start.
-        workers = list(self._worker_tasks)
-        for worker in workers:
-            worker.cancel()
-        if workers:
-            await asyncio.gather(*workers, return_exceptions=True)
+        # Loop because a cancellation handler can add another tracked task.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS
+        while self._worker_tasks:
+            workers = list(self._worker_tasks)
+            for worker in workers:
+                worker.cancel()
+
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                logger.warning(
+                    "Recovery shutdown timeout: %d worker(s) still active",
+                    len(workers),
+                )
+                break
+
+            await asyncio.wait(workers, timeout=remaining)
 
     async def _run_forever(self) -> None:
         while True:
@@ -925,8 +1093,17 @@ class StaleIngestionRecovery:
         processes is safe: row locks plus the attempt-id fence ensure at most
         one worker can eventually store a given attempt.
         """
+        if self._stopping:
+            return []
+
         claimed = await self._claim_expired()
+        started: list[uuid.UUID] = []
         for document_id, filename, attempt_id in claimed:
+            if self._stopping:
+                # The claim already renewed the lease. Leaving the row
+                # PROCESSING lets the next process recover it.
+                break
+
             source = os.path.join(self.upload_dir, f"{document_id}_{filename}")
             if not os.path.isfile(source):
                 logger.warning(
@@ -937,6 +1114,7 @@ class StaleIngestionRecovery:
                     attempt_id,
                     MISSING_SOURCE_MESSAGE,
                 )
+                started.append(document_id)
                 continue
 
             task = asyncio.create_task(
@@ -948,8 +1126,9 @@ class StaleIngestionRecovery:
             )
             self._worker_tasks.add(task)
             task.add_done_callback(self._worker_done)
+            started.append(document_id)
 
-        return [row[0] for row in claimed]
+        return started
 
     async def _claim_expired(self) -> list[tuple[uuid.UUID, str, uuid.UUID]]:
         expired = or_(

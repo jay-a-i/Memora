@@ -49,6 +49,7 @@ TEST_ENV = {
     "INGEST_CONCURRENCY": "2",
     "INGEST_LEASE_SECONDS": "120",
     "INGEST_RECOVERY_INTERVAL_SECONDS": "60",
+    "INGEST_SHUTDOWN_TIMEOUT_SECONDS": "10",
     "UPLOAD_DIR": "temp_uploads",
     "ALLOWED_EXTENSIONS": '[".pdf", ".txt", ".md", ".docx"]',
     "EXTRACT_IMAGES": "false",

@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # How often the in-process recovery loop looks for expired leases. This is
     # not a distributed scheduler; see README deployment limitations.
     INGEST_RECOVERY_INTERVAL_SECONDS: int = Field(default=60, ge=10)
+    # Upper bound on how long shutdown waits for detached status writes and
+    # file cleanup. A worker thread that is still converting cannot be killed;
+    # after this timeout the lease remains recoverable on the next start.
+    INGEST_SHUTDOWN_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
     UPLOAD_DIR: str
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool

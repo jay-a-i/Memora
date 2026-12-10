@@ -17,7 +17,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.v1.dependencies import get_current_user
-from api.v1.utils import _discard_partial_upload, _persist_upload, _safe_filename, clamp_page
+from api.v1.utils import (
+    UploadTooLargeError,
+    _discard_partial_upload,
+    _persist_upload_stream,
+    _safe_filename,
+    clamp_page,
+)
 from core import settings
 from db import Document, DocumentChunk, User, get_db
 from schemas import (
@@ -62,19 +68,11 @@ async def upload_document(
             ),
         )
 
-    # Read with a running total so an oversized upload is rejected as it
-    # streams in, rather than after buffering the whole file into memory.
-    contents = bytearray()
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        contents.extend(chunk)
-        if len(contents) > settings.MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=(f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."),
-            )
+    # Authentication has already executed its SELECT. End that transaction
+    # before reading or writing the file so a pooled PostgreSQL connection is
+    # not held during the potentially slow upload. The same request-scoped
+    # session is reused for the short document insert below.
+    await db.commit()
 
     doc_id = uuid.uuid4()
     safe_name = _safe_filename(file.filename)
@@ -86,12 +84,20 @@ async def upload_document(
     # PROCESSING forever. A file with no row is harmless: the upload directory
     # is temporary and the background task removes what it is given.
     try:
-        await asyncio.to_thread(
-            _persist_upload,
+        await _persist_upload_stream(
+            file,
             settings.UPLOAD_DIR,
             temp_file_path,
-            contents,
+            settings.MAX_UPLOAD_BYTES,
         )
+    except UploadTooLargeError:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."),
+        )
+    except asyncio.CancelledError:
+        # The streaming helper removes the partial file before re-raising.
+        raise
     except Exception as e:
         logger.exception("Failed to persist upload to disk")
         _discard_partial_upload(temp_file_path)
@@ -117,9 +123,15 @@ async def upload_document(
         ingestion_lease_expires_at=func.now()
         + func.make_interval(0, 0, 0, 0, 0, 0, settings.INGEST_LEASE_SECONDS),
     )
-    db.add(new_doc)
     try:
+        db.add(new_doc)
         await db.commit()
+    except asyncio.CancelledError:
+        # The commit may have reached PostgreSQL before cancellation. Keep the
+        # source: deleting it could strand a committed PROCESSING row. If the
+        # commit did not happen, the file is an orphan; a leaked temporary file
+        # is safer than deleting the input of a live row.
+        raise
     except SQLAlchemyError:
         # Connectivity failures must reach the app-level handler so they become
         # a retryable 503 rather than being rewritten as an opaque 500 here.

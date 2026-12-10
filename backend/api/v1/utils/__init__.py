@@ -17,8 +17,9 @@ from .for_chat_api import (
     thread_id_for,
 )
 from .for_docs_api import (
+    UploadTooLargeError,
     _discard_partial_upload,
-    _persist_upload,
+    _persist_upload_stream,
     _safe_filename,
     clamp_page,
 )
@@ -30,10 +31,11 @@ __all__ = [
     "_discard_partial_upload",
     "_hasher",
     "_merge_sources",
-    "_persist_upload",
+    "_persist_upload_stream",
     "_safe_filename",
     "_source_key",
     "_sse",
+    "UploadTooLargeError",
     "clamp_page",
     "create_user_session_token_and_token_hash",
     "generate_auth_token",

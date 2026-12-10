@@ -7,6 +7,7 @@ from .ingestion import (
     ProcessFile,
     StaleIngestionRecovery,
     ingestion_limiter,
+    shutdown_cleanup_tasks,
     wait_for_cleanup_tasks,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "embed_query",
     "ingestion_limiter",
     "send_email",
+    "shutdown_cleanup_tasks",
     "wait_for_cleanup_tasks",
 ]

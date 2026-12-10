@@ -28,5 +28,5 @@ TestDocs
 
 
 #Agent related
+AGENT.md
 PROMPT.md       
-#Contains prompt for coding agent to work on frontend part

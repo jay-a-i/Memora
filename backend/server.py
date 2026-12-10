@@ -28,7 +28,7 @@ from core import (
 from core.security import TrustedOriginMiddleware
 from db import engine
 from schemas import HealthCheckResponse
-from services import StaleIngestionRecovery
+from services import StaleIngestionRecovery, shutdown_cleanup_tasks
 
 log_format = logging.Formatter("%(asctime)s | %(levelname)s | [%(filename)s] | %(message)s")
 console_handler = logging.StreamHandler()
@@ -75,6 +75,11 @@ async def lifespan(app: FastAPI):
         recovery = getattr(app.state, "ingestion_recovery", None)
         if recovery is not None:
             await recovery.stop()
+
+        # Recovery workers have been cancelled. Their cancellation handlers may
+        # have scheduled detached status writes and file cleanup; finish those
+        # before the engine is disposed, but never wait forever.
+        await shutdown_cleanup_tasks(settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS)
         await checkpointer_manager.stop()
         await engine.dispose()
 
@@ -183,6 +188,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 app.include_router(router, prefix="/api/v1")
