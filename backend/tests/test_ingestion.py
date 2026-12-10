@@ -25,7 +25,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import BinaryExpression, BindParameter, BooleanClauseList
 
-from core import _EMBEDDING_HINT, EmbeddingError
+from core import _EMBEDDING_HINT, EmbeddingError, settings
 from services.ingestion import (
     IngestionLimiter,
     ProcessFile,
@@ -291,6 +291,35 @@ async def test_document_deleted_mid_ingestion_is_rechecked_before_writing(tmp_pa
     assert "add_all" not in controller.events
     assert "commit" not in controller.events
     assert controller.events.count("rollback") == 1
+    assert not upload.exists()
+
+
+async def test_too_many_chunks_are_rejected_before_embedding(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_CHUNKS_PER_DOCUMENT", 2)
+    doc = _document()
+    controller = SessionController(doc)
+    embedded: list[str] = []
+
+    async def embedder(texts: list[str]):
+        embedded.append("called")
+        return _vectors(len(texts))
+
+    processor = ProcessFile(
+        chunker=lambda path: [_chunk() for _ in range(3)],
+        embedder=embedder,
+        session_factory=controller.factory,
+        limiter=IngestionLimiter(2),
+    )
+    upload = _write_upload(tmp_path)
+
+    result = await processor.upload_file(str(upload), document_id=uuid.uuid4())
+
+    assert result.startswith("FAILED")
+    assert doc.status == "FAILED"
+    assert "3 chunks" in (doc.error_message or "")
+    assert "2-chunk limit" in (doc.error_message or "")
+    assert embedded == []
+    assert "add_all" not in controller.events
     assert not upload.exists()
 
 

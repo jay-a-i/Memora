@@ -88,6 +88,16 @@ class Settings(BaseSettings):
     # file cleanup. A worker thread that is still converting cannot be killed;
     # after this timeout the lease remains recoverable on the next start.
     INGEST_SHUTDOWN_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
+    # Untrusted parser and spend limits. A document that exceeds one of these
+    # is marked FAILED with a client-safe message that states the limit.
+    MAX_PDF_PAGES: int = Field(default=500, ge=1)
+    MAX_DOCX_UNCOMPRESSED_BYTES: int = Field(default=100 * 1024 * 1024, ge=1)
+    MAX_DOCX_ENTRIES: int = Field(default=2000, ge=1)
+    # A normal DOCX compresses XML at roughly 5-20x. Higher ratios indicate a
+    # zip bomb, so reject before python-docx expands it.
+    MAX_DOCX_COMPRESSION_RATIO: int = Field(default=100, ge=1)
+    # Bounds Cohere spend and row count for one upload.
+    MAX_CHUNKS_PER_DOCUMENT: int = Field(default=5000, ge=1)
     UPLOAD_DIR: str
     ALLOWED_EXTENSIONS: Annotated[list[str], NoDecode]
     EXTRACT_IMAGES: bool

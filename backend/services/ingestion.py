@@ -563,6 +563,12 @@ class ProcessFile:
                 "be empty or contain no extractable text."
             )
 
+        if len(chunks) > settings.MAX_CHUNKS_PER_DOCUMENT:
+            raise SafeError(
+                f"The document produced {len(chunks)} chunks, exceeding the "
+                f"{settings.MAX_CHUNKS_PER_DOCUMENT}-chunk limit."
+            )
+
         chunk_contents = [chunk.page_content for chunk in chunks]
         embeddings = await self.embed_documents(chunk_contents)
 
