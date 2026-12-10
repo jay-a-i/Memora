@@ -82,6 +82,11 @@ class FakeDB:
         self.events.append(("refresh", obj))
         self.refreshed.append(obj)
 
+    async def scalar(self, statement: Any) -> Any:
+        """Execute a scalar query (for count queries)."""
+        result = await self.execute(statement)
+        return result.scalar_one_or_none()
+
     async def execute(self, statement: Any, params: Any = None) -> FakeResult:
         self.statements.append(statement)
         return self.handler(statement)
