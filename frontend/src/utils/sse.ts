@@ -21,6 +21,13 @@ import type { ChatRequestDto, RetrievalSource, StreamEvent } from '../types/api'
 /** The backend's terminal sentinel, sent as a bare `data: [DONE]`. */
 const DONE_SENTINEL = '[DONE]';
 
+/**
+ * Default maximum gap between data chunks. The backend emits one complete SSE
+ * frame per yield and sends no keep-alive comments during a long model call,
+ * so a silent stream means the connection or the agent is stuck.
+ */
+export const SSE_IDLE_TIMEOUT_MS = 60_000;
+
 function isDoneSentinel(data: string): boolean {
   return data.trim() === DONE_SENTINEL;
 }
@@ -161,6 +168,64 @@ export interface StreamChatOptions {
   request: ChatRequestDto;
   signal: AbortSignal;
   onEvent: (event: StreamEvent) => void;
+  /**
+   * Abort the request when no data arrives for this many milliseconds.
+   * Defaults to {@link SSE_IDLE_TIMEOUT_MS}; exposed for tests.
+   */
+  idleTimeoutMs?: number;
+}
+
+/**
+ * Reads one chunk, rejecting with an ApiError and aborting the request when
+ * the server stays silent for too long.
+ *
+ * The timer is fresh for every read. A stalled connection therefore fails
+ * after the configured gap, while a slow model that still yields tool/chunk
+ * frames keeps the stream alive.
+ */
+function readWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  timeoutMs: number,
+  controller: AbortController,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The request was aborted.', 'AbortError'));
+    };
+
+    const timer = setTimeout(() => {
+      // Reject before aborting so the watchdog message wins over AbortError.
+      controller.signal.removeEventListener('abort', onAbort);
+      reject(
+        new ApiError(
+          'The response stopped sending data. Resume this turn to finish it.',
+          0,
+          true,
+        ),
+      );
+      controller.abort();
+    }, timeoutMs);
+
+    if (controller.signal.aborted) {
+      onAbort();
+      return;
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+
+    reader.read().then(
+      (result) => {
+        clearTimeout(timer);
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        controller.signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -170,104 +235,129 @@ export interface StreamChatOptions {
  * delivered through onEvent rather than thrown, because the response has
  * already begun by that point and the partial text is still worth showing.
  */
-export async function streamChat({ request, signal, onEvent }: StreamChatOptions): Promise<void> {
-  let response: Response;
+export async function streamChat({
+  request,
+  signal,
+  onEvent,
+  idleTimeoutMs = SSE_IDLE_TIMEOUT_MS,
+}: StreamChatOptions): Promise<void> {
+  /*
+   * The caller's signal and the idle watchdog both need to tear down the same
+   * fetch. Mirror the external signal into an internal controller so the
+   * watchdog can abort without mutating a controller owned by useChat.
+   */
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort();
+  if (signal.aborted) controller.abort();
+  else signal.addEventListener('abort', abortFromCaller, { once: true });
 
   try {
-    response = await fetch(buildUrl('/chat/stream'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        Accept: 'text/event-stream',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(request),
-      signal,
-    });
-  } catch (cause) {
-    if (signal.aborted) throw cause;
-    throw new ApiError(
-      'Could not reach the Memora API. Check that the backend is running.',
-      0,
-      true,
-    );
-  }
+    let response: Response;
 
-  if (!response.ok) {
-    let detail: string | null = null;
-    let code: string | null = null;
     try {
-      const parsed = extractErrorBody(await response.json());
-      detail = parsed.message;
-      code = parsed.code;
-    } catch {
-      // Fall through to the status message.
+      response = await fetch(buildUrl('/chat/stream'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Accept: 'text/event-stream',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(request),
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      if (signal.aborted) throw cause;
+      throw new ApiError(
+        'Could not reach the Memora API. Check that the backend is running.',
+        0,
+        true,
+      );
     }
-    const error = new ApiError(
-      detail ?? `The stream request failed (${response.status}).`,
-      response.status,
-      false,
-      null,
-      code,
-    );
-    if (error.isAuthError) reportUnauthorized('/chat/stream');
-    throw error;
-  }
 
-  if (!response.body) {
-    throw new ApiError('The server returned an empty stream.', response.status);
-  }
+    if (!response.ok) {
+      let detail: string | null = null;
+      let code: string | null = null;
+      try {
+        const parsed = extractErrorBody(await response.json());
+        detail = parsed.message;
+        code = parsed.code;
+      } catch {
+        // Fall through to the status message.
+      }
+      const error = new ApiError(
+        detail ?? `The stream request failed (${response.status}).`,
+        response.status,
+        false,
+        null,
+        code,
+      );
+      if (error.isAuthError) reportUnauthorized('/chat/stream');
+      throw error;
+    }
 
-  const reader = response.body.getReader();
-  // stream: true keeps multi-byte characters intact across chunk boundaries.
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let sawSentinel = false;
+    if (!response.body) {
+      throw new ApiError('The server returned an empty stream.', response.status);
+    }
 
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    const reader = response.body.getReader();
+    // stream: true keeps multi-byte characters intact across chunk boundaries.
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let sawSentinel = false;
 
-      buffer += decoder.decode(value, { stream: true });
-      const { frames, rest } = extractFrames(buffer);
-      buffer = rest;
+    try {
+      for (;;) {
+        const { done, value } = await readWithIdleTimeout(
+          reader,
+          idleTimeoutMs,
+          controller,
+        );
+        if (done) break;
 
-      for (const frame of frames) {
-        const data = frameData(frame);
-        if (data === null) continue;
+        buffer += decoder.decode(value, { stream: true });
+        const { frames, rest } = extractFrames(buffer);
+        buffer = rest;
 
-        if (isDoneSentinel(data)) {
-          sawSentinel = true;
-          break;
+        for (const frame of frames) {
+          const data = frameData(frame);
+          if (data === null) continue;
+
+          if (isDoneSentinel(data)) {
+            sawSentinel = true;
+            break;
+          }
+
+          const event = parseEvent(data);
+          if (event) onEvent(event);
         }
 
-        const event = parseEvent(data);
-        if (event) onEvent(event);
+        if (sawSentinel) break;
       }
 
-      if (sawSentinel) break;
-    }
-
-    // Flush any frame that arrived without its terminating blank line.
-    if (!sawSentinel) {
-      buffer += decoder.decode();
-      const trailing = frameData(buffer);
-      if (trailing && !isDoneSentinel(trailing)) {
-        const event = parseEvent(trailing);
-        if (event) onEvent(event);
+      // Flush any frame that arrived without its terminating blank line.
+      if (!sawSentinel) {
+        buffer += decoder.decode();
+        const trailing = frameData(buffer);
+        if (trailing && !isDoneSentinel(trailing)) {
+          const event = parseEvent(trailing);
+          if (event) onEvent(event);
+        }
       }
-    }
-  } finally {
-    if (sawSentinel) {
-      // The sentinel is terminal even if a proxy keeps the connection open.
+    } finally {
+      // Cancel on every exit path. After an idle timeout or caller abort there
+      // may still be a pending reader.read(); releaseLock() would throw.
       try {
         await reader.cancel();
       } catch {
-        // The stream may already be closed; releasing the lock is enough.
+        // The stream may already be closed or aborted.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Releasing is best-effort; the controller has already torn down fetch.
       }
     }
-    // Releasing the lock lets an aborted fetch tear the connection down.
-    reader.releaseLock();
+  } finally {
+    signal.removeEventListener('abort', abortFromCaller);
   }
 }
