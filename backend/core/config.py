@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     SMTP_FROM: str
     SMTP_USER: str
     SMTP_PASSWORD: str
+    # starttls = explicit upgrade (normally port 587), ssl = implicit TLS
+    # (normally port 465), none = plaintext (local relay or tests only).
+    SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    # Delivery is retried in the background task. Signup still succeeds if mail
+    # fails; the user can request another verification link.
+    SMTP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
+    SMTP_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    SMTP_RETRY_BASE_SECONDS: float = Field(default=1.0, ge=0)
+    SMTP_RETRY_MAX_SECONDS: float = Field(default=5.0, ge=0)
 
     # Per-user limits for expensive, authenticated endpoints. These are
     # independent of the per-IP SlowAPI limits on the auth routes: rotating a
@@ -133,6 +142,13 @@ class Settings(BaseSettings):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("This API key cannot be empty.")
         return value.strip()
+
+    @field_validator("SMTP_SECURITY", mode="before")
+    @classmethod
+    def _normalise_smtp_security(cls, value):
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @field_validator("CORS_ORIGINS", "ALLOWED_EXTENSIONS", mode="before")
     @classmethod

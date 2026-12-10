@@ -47,6 +47,26 @@ router = APIRouter()
 _DUMMY_HASH = _hasher.hash("dummy-password-for-timing-equalization")
 
 
+def _queue_email(
+    background_tasks: BackgroundTasks,
+    *,
+    to: str,
+    subject: str,
+    html: str,
+) -> bool:
+    """Schedule a background send.
+
+    Returns False only when the task could not be queued. Delivery failures
+    happen after the response and are handled (and retried) by ``send_email``.
+    """
+    try:
+        background_tasks.add_task(send_email, to=to, subject=subject, html=html)
+        return True
+    except Exception:
+        logger.exception("Could not queue %r email", subject)
+        return False
+
+
 @router.post(
     "/signup",
     status_code=status.HTTP_201_CREATED,
@@ -95,17 +115,18 @@ async def signup(
         raw_token = await issue_auth_token(
             db, user.id, AuthTokenPurpose.EMAIL_VERIFICATION, EMAIL_VERIFICATION_TTL
         )
-        background_tasks.add_task(
-            send_email,
+    except Exception:
+        # Signup itself succeeded above. The user can request another link from
+        # "/auth/resend-verification", so a mail/token failure is not fatal.
+        logger.exception("Failed to issue verification email for user %s", user.id)
+        await db.rollback()
+    else:
+        _queue_email(
+            background_tasks,
             to=user.email,
             subject="Verify your Memora email",
             html=f"<p><a href='{settings.FRONTEND_URL}/verify-email?token={raw_token}'>Verify email</a></p>",
         )
-    except Exception:
-        logger.exception("Failed to issue verification email for user %s", user.id)
-        await (
-            db.rollback()
-        )  # User can hit "/auth/resend-verification" endpoint later to get their email verified
 
     token = await _create_session(user=user, db=db)
     _set_session_cookie(response, token)
@@ -225,8 +246,8 @@ async def forgot_password(
         raw_token = await issue_auth_token(
             db, user.id, AuthTokenPurpose.PASSWORD_RESET, PASSWORD_RESET_TTL
         )
-        background_tasks.add_task(
-            send_email,
+        _queue_email(
+            background_tasks,
             to=user.email,
             subject="Reset your Memora password",
             html=(
@@ -348,8 +369,8 @@ async def resend_verification(
         db, user.id, AuthTokenPurpose.EMAIL_VERIFICATION, EMAIL_VERIFICATION_TTL
     )
 
-    background_tasks.add_task(
-        send_email,
+    if not _queue_email(
+        background_tasks,
         to=user.email,
         subject="Verify your Memora email",
         html=(
@@ -358,7 +379,12 @@ async def resend_verification(
             f"Verify email</a></p>"
             f"<p>This link expires in 24 hours. If you didn't request it, ignore this email.</p>"
         ),
-    )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not send the verification email right now. Please try again later.",
+            headers={"Retry-After": "60"},
+        )
 
     return VerificationResponse(message="A new verification link has been sent to your email.")
 
