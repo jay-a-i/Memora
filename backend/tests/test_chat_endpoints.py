@@ -107,8 +107,8 @@ class ChatDB(FakeDB):
             msgs.reverse()
             return FakeResult(msgs)
 
-        # Find turn message
-        if "chat_messages" in sql and "turn_id" in sql:
+        # Find turn message (never the INSERT used to claim/store a turn)
+        if "chat_messages" in sql and "turn_id" in sql and "insert" not in sql:
             session_id = params.get("session_id")
             turn_id = params.get("turn_id")
             role = params.get("role_1") or params.get("role")
@@ -137,9 +137,18 @@ class ChatDB(FakeDB):
                         return FakeResult([msg])
             return FakeResult([])
 
-        # Claim user turn (insert with on_conflict_do_nothing)
-        if "insert" in sql and "chat_messages" in sql and "on_conflict" in sql:
+        # Claim user turn (insert with on_conflict_do_nothing). Compiled SQL
+        # spells the clause "on conflict", not "on_conflict".
+        if (
+            "insert" in sql
+            and "chat_messages" in sql
+            and "on conflict" in sql
+            and params.get("role") == "user"
+        ):
             session_id = params.get("session_id")
+            session_id = (
+                session_id if isinstance(session_id, uuid.UUID) else uuid.UUID(str(session_id))
+            )
             turn_id = params.get("turn_id")
             role = params.get("role")
             content = params.get("content")
@@ -155,7 +164,7 @@ class ChatDB(FakeDB):
             # Create the message
             msg = ChatMessage(
                 id=uuid.uuid4(),
-                session_id=uuid.UUID(session_id),
+                session_id=session_id,
                 role=role,
                 content=content,
                 turn_id=turn_id,
@@ -165,10 +174,13 @@ class ChatDB(FakeDB):
             return FakeResult([msg])
 
         # Store assistant turn (insert with on_conflict_do_nothing)
-        if "insert" in sql and "chat_messages" in sql and "assistant" in sql:
-            return FakeResult([])
-
-        return FakeResult([])
+        if (
+            "insert" in sql
+            and "chat_messages" in sql
+            and "on conflict" in sql
+            and params.get("role") == "assistant"
+        ):
+            return FakeResult([uuid.uuid4()])
 
         # Rename session (update chat_sessions where id and user_id)
         if "update chat_sessions" in sql and "where" in sql and "id" in sql and "user_id" in sql:

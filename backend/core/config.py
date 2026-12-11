@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     # web_search sends model-authored queries to a third party. Queries longer
     # than this are rejected before leaving the server.
     WEB_SEARCH_MAX_QUERY_CHARS: int = Field(default=200, ge=20)
+    # While the graph is silent, emit an SSE comment frame at this cadence. It
+    # must stay comfortably below the frontend's 60-second idle watchdog and
+    # any reverse-proxy idle timeout. Comment frames do not create events.
+    SSE_KEEPALIVE_SECONDS: float = Field(default=15.0, gt=0)
 
     # Checkpointer
     CHECKPOINTER_POOL_SIZE: int = Field(gt=0)

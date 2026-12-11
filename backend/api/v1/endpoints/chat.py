@@ -4,6 +4,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -37,7 +38,7 @@ from api.v1.utils import (
     get_session_lock,
     thread_id_for,
 )
-from core import log_and_client_message
+from core import log_and_client_message, settings
 from db import ChatSession, User, get_db
 from schemas import (
     ChatHistoryResponseSchema,
@@ -381,15 +382,51 @@ async def chat_stream(
 
                 stream_input = None if resume_existing_run else graph_input
 
-                async with aclosing(
-                    graph.astream(
-                        stream_input,
-                        config=config,
-                        context=run_context,
-                        stream_mode=["messages", "custom"],
-                    )
-                ) as graph_stream:
-                    async for mode, item in graph_stream:
+                # The graph runs in its own task. Timing out a direct
+                # ``__anext__`` call would cancel the pending graph step, so
+                # keep-alive timeouts must only ever cancel a queue read.
+                event_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+                async def produce_events() -> None:
+                    try:
+                        async with aclosing(
+                            graph.astream(
+                                stream_input,
+                                config=config,
+                                context=run_context,
+                                stream_mode=["messages", "custom"],
+                            )
+                        ) as graph_stream:
+                            async for mode, item in graph_stream:
+                                await event_queue.put(("event", (mode, item)))
+                        await event_queue.put(("end", None))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        # Deliver the failure through the queue so the consumer
+                        # uses the existing GraphRecursionError/Exception paths.
+                        await event_queue.put(("error", exc))
+
+                producer = asyncio.create_task(produce_events())
+                try:
+                    while True:
+                        try:
+                            kind, value = await asyncio.wait_for(
+                                event_queue.get(),
+                                timeout=settings.SSE_KEEPALIVE_SECONDS,
+                            )
+                        except TimeoutError:
+                            # Comment frames reset the frontend watchdog and
+                            # proxy idle timers without dispatching an event.
+                            yield ": keep-alive\n\n"
+                            continue
+
+                        if kind == "end":
+                            break
+                        if kind == "error":
+                            raise value
+
+                        mode, item = value
                         if mode == "custom":
                             if not isinstance(item, dict):
                                 continue
@@ -476,6 +513,12 @@ async def chat_stream(
                         }
                     )
                     yield "data: [DONE]\n\n"
+
+                finally:
+                    # Cancel and await the producer on every exit path,
+                    # including client disconnect and a consumer-side error.
+                    producer.cancel()
+                    await asyncio.gather(producer, return_exceptions=True)
 
             except asyncio.CancelledError:
                 # The client disconnected or execution was cancelled.

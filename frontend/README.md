@@ -42,8 +42,9 @@ fake timers to exercise schedulers:
 
 - `sse.ts`: frames split across chunk boundaries, CRLF and multi-line `data:`
   fields, comments, unknown event types, malformed JSON, the `[DONE]` sentinel,
-  a stream that ends without it, structured error bodies, caller aborts and the
-  idle watchdog.
+  a stream that ends without it, structured error bodies, caller aborts, the
+  idle watchdog, and keep-alive comments resetting that watchdog without
+  dispatching events.
 - `AuthContext`: valid session, `401` clears the session, `503` shows a
   retryable unavailable state, `reportUnauthorized` from any request, and a
   failed refresh that keeps the current user.
@@ -117,11 +118,13 @@ Four contract details that drove real implementation decisions:
    carry the session cookie, neither of which `EventSource` supports by
    default. The stream is read from a `fetch()` `ReadableStream` with
    `credentials: 'include'` and parsed in `src/utils/sse.ts`.
-   The parser aborts and surfaces an `ApiError` after 60 seconds without data
-   (`SSE_IDLE_TIMEOUT_MS`), so a dead connection cannot leave a turn spinning
-   forever. `[DONE]` is the only terminal success marker: a clean EOF without
-   it is treated by `useChat` as an interrupted turn that can be resumed with
-   the same `turn_id`, not as a completed answer.
+   The parser aborts and surfaces an `ApiError` after 60 seconds without
+   received bytes (`SSE_IDLE_TIMEOUT_MS`), so a dead connection cannot leave a
+   turn spinning forever. The backend sends `: keep-alive` comment frames while
+   the agent is silent; they reset that timer but never dispatch an event.
+   `[DONE]` is the only terminal success marker: a clean EOF without it is
+   treated by `useChat` as an interrupted turn that can be resumed with the
+   same `turn_id`, not as a completed answer.
 
 2. **The server discards text emitted before a tool boundary.** `chat.py`
    resets `current_parts` on both `tool_start` and `tool_end` and persists only

@@ -114,6 +114,38 @@ describe('streamChat SSE parsing', () => {
     expect(events).toEqual([{ type: 'chunk', content: 'partial' }]);
   });
 
+  it('treats keep-alive comments as activity without dispatching events', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    const events: StreamEvent[] = [];
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        controller = streamController;
+      },
+    });
+
+    // The watchdog is 20ms. Comments arrive every 15ms, so a parser that only
+    // reset the timer on dispatched events would abort before the first chunk.
+    const promise = run(body, (event) => events.push(event), 20);
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (let index = 0; index < 3; index += 1) {
+      await vi.advanceTimersByTimeAsync(15);
+      controller.enqueue(encoder.encode(': keep-alive\n\n'));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    await vi.advanceTimersByTimeAsync(15);
+    controller.enqueue(encoder.encode('data: {"type":"chunk","content":"complete"}\n\n'));
+    await vi.advanceTimersByTimeAsync(0);
+    controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(promise).resolves.toBeUndefined();
+    expect(events).toEqual([{ type: 'chunk', content: 'complete' }]);
+  });
+
   it('rejects and aborts after the idle timeout with no data', async () => {
     const body = new ReadableStream<Uint8Array>({ start() {} });
     const events: StreamEvent[] = [];

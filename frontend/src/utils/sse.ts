@@ -22,9 +22,10 @@ import type { ChatRequestDto, RetrievalSource, StreamEvent } from '../types/api'
 const DONE_SENTINEL = '[DONE]';
 
 /**
- * Default maximum gap between data chunks. The backend emits one complete SSE
- * frame per yield and sends no keep-alive comments during a long model call,
- * so a silent stream means the connection or the agent is stuck.
+ * Default maximum gap between received transport chunks. Every `read()` starts
+ * a fresh timer, so the backend's `: keep-alive` comment frames count as
+ * activity and reset the watchdog even though they dispatch no event. Only 60
+ * seconds with no bytes at all means the connection is stuck.
  */
 export const SSE_IDLE_TIMEOUT_MS = 60_000;
 
