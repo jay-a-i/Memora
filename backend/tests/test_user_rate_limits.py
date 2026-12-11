@@ -7,12 +7,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 from limits.errors import StorageError
+from limits.util import WindowStats
 from redis.exceptions import RedisError
 
 from api.v1.dependencies import enforce_chat_rate_limit, enforce_upload_rate_limit
 from api.v1.endpoints.documents import upload_document
-from core._limiter import _user_limiter, check_user_rate_limit
 from core import settings
+from core._limiter import _user_limiter, check_user_rate_limit
 from tests.support import FakeDB, FakeResult, make_user
 
 
@@ -57,22 +58,60 @@ async def test_user_limit_allows_when_under_the_limit():
         await check_user_rate_limit("user-1", "20/minute", "chat-minute")
 
 
-async def test_user_limit_returns_429_with_retry_after():
-    with patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit:
+async def test_user_limit_returns_429_with_remaining_window_time():
+    with (
+        patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit,
+        patch.object(
+            _user_limiter, "get_window_stats", new_callable=AsyncMock
+        ) as stats,
+        patch("core._limiter.time.time", return_value=1_000.0),
+    ):
         hit.return_value = False
+        stats.return_value = WindowStats(reset_time=1_042.0, remaining=0)
         with pytest.raises(HTTPException) as raised:
-            await check_user_rate_limit(
-                "user-1", "20/minute", "chat-minute", retry_after=42
-            )
+            await check_user_rate_limit("user-1", "20/minute", "chat-minute")
 
     assert raised.value.status_code == 429
     assert raised.value.headers["Retry-After"] == "42"
+    stats.assert_awaited_once()
+
+
+async def test_user_limit_falls_back_to_window_length_without_stats():
+    with (
+        patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit,
+        patch.object(
+            _user_limiter, "get_window_stats", new_callable=AsyncMock
+        ) as stats,
+    ):
+        hit.return_value = False
+        stats.side_effect = NotImplementedError
+        with pytest.raises(HTTPException) as raised:
+            await check_user_rate_limit("user-1", "20/minute", "chat-minute")
+
+    assert raised.value.status_code == 429
+    assert raised.value.headers["Retry-After"] == "60"
 
 
 @pytest.mark.parametrize("error", [StorageError("down"), RedisError("down")])
 async def test_user_limit_fails_closed_when_redis_is_down(error):
     with patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit:
         hit.side_effect = error
+        with pytest.raises(HTTPException) as raised:
+            await check_user_rate_limit("user-1", "20/minute", "chat-minute")
+
+    assert raised.value.status_code == 503
+    assert raised.value.headers["Retry-After"] == "5"
+
+
+async def test_stats_failure_still_fails_closed():
+    with (
+        patch.object(_user_limiter, "hit", new_callable=AsyncMock) as hit,
+        patch.object(
+            _user_limiter, "get_window_stats", new_callable=AsyncMock
+        ) as stats,
+    ):
+        hit.return_value = False
+        stats.side_effect = StorageError("down")
         with pytest.raises(HTTPException) as raised:
             await check_user_rate_limit("user-1", "20/minute", "chat-minute")
 

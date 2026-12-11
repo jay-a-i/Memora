@@ -20,7 +20,11 @@ from sqlalchemy import Select, Update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.elements import BindParameter
 
-from services.ingestion import MISSING_SOURCE_MESSAGE, StaleIngestionRecovery
+from services.ingestion import (
+    MISSING_SOURCE_MESSAGE,
+    ProcessFile,
+    StaleIngestionRecovery,
+)
 from tests.support import FakeResult
 
 
@@ -381,6 +385,32 @@ async def test_orphan_sweep_removes_only_old_files_without_a_processing_row(tmp_
     assert fresh_source.exists()
     assert unrelated.exists()
     assert len(controller.select_statements) == 1
+
+
+async def test_orphan_sweep_scans_and_deletes_in_worker_threads(tmp_path, monkeypatch):
+    orphan = tmp_path / f"{uuid.uuid4()}_report.pdf"
+    orphan.write_text("pdf", encoding="utf-8")
+    _age(orphan, 86400 * 3)
+
+    controller = RecoveryController([[]])
+    recovery = _recovery(controller, FakeProcessor(), tmp_path)
+
+    calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def record(func, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("services.ingestion.asyncio.to_thread", record)
+
+    assert await recovery.sweep_orphaned_uploads() == 1
+    assert not orphan.exists()
+
+    # Discovery (isdir/scandir/stat) and recursive deletion are both blocking
+    # and must each run in a worker thread, not on the event loop.
+    assert any(getattr(func, "__name__", None) == "_discover" for func in calls)
+    assert any(func is ProcessFile._cleanup for func in calls)
 
 
 async def test_orphan_sweep_is_a_noop_without_a_processing_dir_or_when_stopping(tmp_path):

@@ -53,6 +53,20 @@ def _purger(controller: PurgeController, **kwargs) -> AuthTokenPurger:
     )
 
 
+async def test_batch_size_defaults_to_the_configured_setting(monkeypatch):
+    monkeypatch.setattr("services.housekeeping.settings.AUTH_TOKEN_PURGE_BATCH_SIZE", 4)
+    controller = PurgeController(rowcount=1)
+    purger = _purger(controller)
+
+    assert purger.batch_size == 4
+
+    await purger.run_once()
+
+    statement = controller.statements[0]
+    compiled = statement.compile(dialect=postgresql.dialect())
+    assert 4 in compiled.params.values()
+
+
 async def test_purge_deletes_used_or_expired_tokens_in_batches():
     controller = PurgeController(rowcount=7)
     purger = _purger(controller, batch_size=250)

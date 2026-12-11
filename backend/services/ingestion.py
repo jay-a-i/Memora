@@ -522,9 +522,11 @@ class ProcessFile:
             # safe to remove them immediately. Conversion output is
             # attempt-specific and can never be read by another attempt.
             if not cancelled:
-                self._cleanup(temp_outputs)
+                paths = list(temp_outputs)
                 if remove_source:
-                    self._cleanup([source_path])
+                    paths.append(source_path)
+                if paths:
+                    await asyncio.to_thread(self._cleanup, paths)
 
     async def _run_pipeline(
         self,
@@ -1210,26 +1212,35 @@ class StaleIngestionRecovery:
         Returns the number of entries removed. A removal failure is logged and
         retried on the next pass.
         """
-        if self._stopping or not os.path.isdir(self.upload_dir):
+        if self._stopping:
             return 0
 
         cutoff = time.time() - settings.UPLOAD_ORPHAN_MAX_AGE_SECONDS
-        candidates: dict[uuid.UUID, list[str]] = {}
-        with os.scandir(self.upload_dir) as entries:
-            for entry in entries:
-                name = entry.name
-                if len(name) < 38 or name[36] != "_":
-                    continue
-                try:
-                    document_id = uuid.UUID(name[:36])
-                except ValueError:
-                    continue
-                try:
-                    if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+
+        def _discover() -> dict[uuid.UUID, list[str]]:
+            candidates: dict[uuid.UUID, list[str]] = {}
+            # The whole scan is filesystem work (isdir, scandir, stat), so run
+            # all of it in one worker thread rather than iterating here.
+            if not os.path.isdir(self.upload_dir):
+                return candidates
+            with os.scandir(self.upload_dir) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if len(name) < 38 or name[36] != "_":
                         continue
-                except OSError:
-                    continue
-                candidates.setdefault(document_id, []).append(entry.path)
+                    try:
+                        document_id = uuid.UUID(name[:36])
+                    except ValueError:
+                        continue
+                    try:
+                        if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                            continue
+                    except OSError:
+                        continue
+                    candidates.setdefault(document_id, []).append(entry.path)
+            return candidates
+
+        candidates = await asyncio.to_thread(_discover)
 
         if not candidates:
             return 0
@@ -1252,7 +1263,7 @@ class StaleIngestionRecovery:
         if not orphaned:
             return 0
 
-        ProcessFile._cleanup(orphaned)
+        await asyncio.to_thread(ProcessFile._cleanup, orphaned)
         logger.info("Removed %d orphaned upload path(s)", len(orphaned))
         return len(orphaned)
 

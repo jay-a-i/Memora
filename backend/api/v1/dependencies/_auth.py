@@ -148,13 +148,11 @@ async def enforce_chat_rate_limit(
         user.id,
         f"{settings.CHAT_RATE_PER_MINUTE}/minute",
         "chat-minute",
-        retry_after=60,
     )
     await check_user_rate_limit(
         user.id,
         f"{settings.CHAT_RATE_PER_DAY}/day",
         "chat-day",
-        retry_after=86_400,
     )
     return user
 
@@ -167,7 +165,6 @@ async def enforce_upload_rate_limit(
         user.id,
         f"{settings.UPLOAD_RATE_PER_HOUR}/hour",
         "upload-hour",
-        retry_after=3_600,
     )
     return user
 

@@ -849,6 +849,36 @@ async def test_cleanup_failure_is_logged_and_does_not_hide_success(tmp_path, mon
     assert output_md_path is not None and output_md_path.exists()
 
 
+async def test_pipeline_cleanup_runs_in_a_worker_thread(tmp_path, monkeypatch):
+    controller = SessionController(_document())
+    processor = ProcessFile(
+        chunker=lambda path: [_chunk()],
+        embedder=_embed_texts,
+        session_factory=controller.factory,
+        limiter=IngestionLimiter(2),
+    )
+    upload = _write_upload(tmp_path)
+
+    calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def record(func, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("services.ingestion.asyncio.to_thread", record)
+
+    result = await processor.upload_file(str(upload), document_id=uuid.uuid4())
+
+    assert result.startswith("SUCCESS")
+    assert not upload.exists()
+    # File deletion (including shutil.rmtree for conversion output) is blocking
+    # work and must not run on the event loop.
+    assert any(
+        getattr(func, "__name__", None) == "_cleanup" for func in calls
+    )
+
+
 async def test_limiter_bounds_concurrency_and_releases_on_error():
     limiter = IngestionLimiter(2)
     active = 0

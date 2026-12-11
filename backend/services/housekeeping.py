@@ -13,10 +13,6 @@ from db import AsyncSessionLocal, AuthToken
 
 logger = logging.getLogger(__name__)
 
-# One pass removes at most this many rows so a first run against a large table
-# cannot hold a long transaction or bloat the WAL.
-AUTH_TOKEN_PURGE_BATCH_SIZE = 1000
-
 
 class AuthTokenPurger:
     """Deletes used or expired ``auth_tokens`` on a timer.
@@ -32,13 +28,17 @@ class AuthTokenPurger:
         *,
         session_factory=AsyncSessionLocal,
         interval_seconds: int | None = None,
-        batch_size: int = AUTH_TOKEN_PURGE_BATCH_SIZE,
+        batch_size: int | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.interval_seconds = (
             interval_seconds or settings.AUTH_TOKEN_PURGE_INTERVAL_SECONDS
         )
-        self.batch_size = batch_size
+        self.batch_size = (
+            batch_size
+            if batch_size is not None
+            else settings.AUTH_TOKEN_PURGE_BATCH_SIZE
+        )
         self._loop_task: asyncio.Task | None = None
         self._stopping = False
 

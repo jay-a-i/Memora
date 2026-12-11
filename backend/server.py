@@ -131,7 +131,7 @@ async def lifespan(app: FastAPI):
         app.state.ingestion_recovery = recovery
         await recovery.start()
 
-        token_purger = AuthTokenPurger()
+        token_purger = AuthTokenPurger(batch_size=settings.AUTH_TOKEN_PURGE_BATCH_SIZE)
         app.state.auth_token_purger = token_purger
         await token_purger.start()
 
