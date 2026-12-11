@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastapi import HTTPException
 
 from core import settings
 from core.security import (
@@ -12,6 +13,16 @@ from core.security import (
     UploadGuardMiddleware,
     _MULTIPART_OVERHEAD_ALLOWANCE,
 )
+
+
+@pytest.fixture(autouse=True)
+def allow_upload_ip(monkeypatch):
+    """The pre-body IP limit is exercised explicitly by the tests below."""
+
+    async def allow(_client_ip: str) -> None:
+        return None
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", allow)
 
 
 def _scope(
@@ -131,6 +142,124 @@ async def test_oversized_content_length_is_rejected_without_reading_the_body():
     assert reader.read_calls == 0
 
 
+async def test_ip_rate_limit_rejection_stops_the_body_before_it_is_read(monkeypatch):
+    async def deny(_client_ip: str) -> None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please try again later.",
+            headers={"Retry-After": "17"},
+        )
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", deny)
+    reader = BodyReader()
+    middleware = UploadGuardMiddleware(reader)
+    scope = _scope(
+        headers=[
+            (b"cookie", b"memora_session=abc"),
+            (b"content-length", b"10"),
+        ]
+    )
+
+    sent = await _invoke(
+        middleware,
+        scope,
+        [{"type": "http.request", "body": b"0123456789", "more_body": False}],
+    )
+
+    assert sent[0]["status"] == 429
+    assert dict(sent[0]["headers"])[b"retry-after"] == b"17"
+    assert reader.read_calls == 0
+
+
+async def test_ip_rate_limit_storage_failure_fails_closed_before_the_body(monkeypatch):
+    async def unavailable(_client_ip: str) -> None:
+        raise HTTPException(
+            status_code=503,
+            detail="Rate limiting is temporarily unavailable. Please try again shortly.",
+            headers={"Retry-After": "5"},
+        )
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", unavailable)
+    reader = BodyReader()
+    middleware = UploadGuardMiddleware(reader)
+    scope = _scope(
+        headers=[
+            (b"cookie", b"memora_session=abc"),
+            (b"content-length", b"10"),
+        ]
+    )
+
+    sent = await _invoke(
+        middleware,
+        scope,
+        [{"type": "http.request", "body": b"0123456789", "more_body": False}],
+    )
+
+    assert sent[0]["status"] == 503
+    assert dict(sent[0]["headers"])[b"retry-after"] == b"5"
+    assert reader.read_calls == 0
+
+
+async def test_cheap_rejections_happen_before_the_ip_limiter(monkeypatch):
+    seen: list[str] = []
+
+    async def record(client_ip: str) -> None:
+        seen.append(client_ip)
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", record)
+
+    # Missing cookie: 401 without spending a Redis operation.
+    middleware = UploadGuardMiddleware(BodyReader())
+    sent = await _invoke(
+        middleware,
+        _scope(headers=[(b"content-length", b"10")]),
+        [],
+    )
+    assert sent[0]["status"] == 401
+
+    # Declared length over the cap: 413 without spending a Redis operation.
+    cap = settings.MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_ALLOWANCE
+    middleware = UploadGuardMiddleware(BodyReader())
+    sent = await _invoke(
+        middleware,
+        _scope(
+            headers=[
+                (b"cookie", b"memora_session=abc"),
+                (b"content-length", str(cap + 1).encode()),
+            ]
+        ),
+        [],
+    )
+    assert sent[0]["status"] == 413
+    assert seen == []
+
+
+async def test_ip_limiter_uses_the_client_ip_and_runs_once(monkeypatch):
+    seen: list[str] = []
+
+    async def record(client_ip: str) -> None:
+        seen.append(client_ip)
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", record)
+    reader = BodyReader()
+    middleware = UploadGuardMiddleware(reader)
+    scope = _scope(
+        headers=[
+            (b"cookie", b"memora_session=abc"),
+            (b"content-length", b"10"),
+        ]
+    )
+
+    sent = await _invoke(
+        middleware,
+        scope,
+        [{"type": "http.request", "body": b"0123456789", "more_body": False}],
+    )
+
+    assert sent[0]["status"] == 200
+    assert seen == ["127.0.0.1"]
+
+
 async def test_authenticated_request_within_the_cap_reaches_the_app():
     reader = BodyReader()
     middleware = UploadGuardMiddleware(reader)
@@ -186,7 +315,13 @@ async def test_chunked_body_without_content_length_is_counted_and_aborted():
         ("POST", "/api/v1/chat/stream"),
     ],
 )
-async def test_guard_only_applies_to_the_upload_route(method: str, path: str):
+async def test_guard_only_applies_to_the_upload_route(
+    method: str, path: str, monkeypatch
+):
+    async def unexpected(_client_ip: str) -> None:
+        raise AssertionError("the upload IP limiter must not run for other routes")
+
+    monkeypatch.setattr("core.security.check_upload_ip_rate_limit", unexpected)
     reader = BodyReader()
     middleware = UploadGuardMiddleware(reader)
     scope = _scope(method=method, path=path)

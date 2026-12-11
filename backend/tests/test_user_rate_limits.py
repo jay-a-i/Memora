@@ -13,7 +13,12 @@ from redis.exceptions import RedisError
 from api.v1.dependencies import enforce_chat_rate_limit, enforce_upload_rate_limit
 from api.v1.endpoints.documents import upload_document
 from core import settings
-from core._limiter import _user_limiter, check_user_rate_limit
+from core._limiter import (
+    _upload_ip_limiter,
+    _user_limiter,
+    check_upload_ip_rate_limit,
+    check_user_rate_limit,
+)
 from tests.support import FakeDB, FakeResult, make_user
 
 
@@ -117,6 +122,24 @@ async def test_stats_failure_still_fails_closed():
 
     assert raised.value.status_code == 503
     assert raised.value.headers["Retry-After"] == "5"
+
+
+async def test_upload_ip_limit_is_per_ip_and_uses_the_configured_rate():
+    keys: list[str] = []
+    items = []
+
+    async def hit(item, key):
+        items.append(item)
+        keys.append(key)
+        return True
+
+    with patch.object(_upload_ip_limiter, "hit", new=hit):
+        await check_upload_ip_rate_limit("203.0.113.5")
+        await check_upload_ip_rate_limit("203.0.113.6")
+
+    assert keys == ["upload-ip:203.0.113.5", "upload-ip:203.0.113.6"]
+    assert items[0].amount == settings.UPLOAD_IP_RATE_PER_MINUTE
+    assert items[0].get_expiry() == 60
 
 
 async def test_chat_dependency_checks_minute_and_day_windows():

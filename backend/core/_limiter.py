@@ -34,10 +34,11 @@ _storage = RedisStorage(
     wrap_exceptions=True,
 )
 _email_limiter = MovingWindowRateLimiter(_storage)
-# Identity limits share the Redis storage and fail-closed policy but keep a
-# separate limiter object. Tests and operators can inspect or replace it
+# Identity limits share the Redis storage and fail-closed policy but keep
+# separate limiter objects. Tests and operators can inspect or replace one
 # without changing the auth-email limits.
 _user_limiter = MovingWindowRateLimiter(_storage)
+_upload_ip_limiter = MovingWindowRateLimiter(_storage)
 
 
 def _storage_unavailable(namespace: str, exc: Exception) -> HTTPException:
@@ -120,6 +121,21 @@ async def check_user_rate_limit(
         limit,
         f"{namespace}:{user_id}",
         namespace,
+    )
+
+
+async def check_upload_ip_rate_limit(client_ip: str) -> None:
+    """Pre-body per-IP gate for the upload route.
+
+    The upload guard calls this before reading any multipart bytes, so a fake
+    session cookie cannot force the server to spool a large body. The
+    authenticated per-user hourly limit still runs in the endpoint.
+    """
+    await _check_rate_limit(
+        _upload_ip_limiter,
+        f"{settings.UPLOAD_IP_RATE_PER_MINUTE}/minute",
+        f"upload-ip:{client_ip}",
+        "upload-ip",
     )
 
 

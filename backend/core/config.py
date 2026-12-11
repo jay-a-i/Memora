@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     CHAT_RATE_PER_MINUTE: int = Field(default=20, ge=1)
     CHAT_RATE_PER_DAY: int = Field(default=300, ge=1)
     UPLOAD_RATE_PER_HOUR: int = Field(default=10, ge=1)
+    # Applied by the pure-ASGI upload guard before any multipart body is read,
+    # so even a fake session cookie cannot spend MAX_UPLOAD_BYTES per request.
+    UPLOAD_IP_RATE_PER_MINUTE: int = Field(default=30, ge=1)
     MAX_DOCUMENTS_PER_USER: int = Field(default=50, ge=1)
     MAX_CONCURRENT_INGESTIONS_PER_USER: int = Field(default=3, ge=1)
 

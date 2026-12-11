@@ -3,12 +3,13 @@ import logging
 from http.cookies import SimpleCookie
 from typing import Final
 
-from fastapi import Request, status
+from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from core._limiter import check_upload_ip_rate_limit
 from core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -56,16 +57,35 @@ def _has_session_cookie(scope: Scope) -> bool:
     return False
 
 
-async def _send_json(send: Send, status_code: int, detail: str) -> None:
+def _client_host(scope: Scope) -> str:
+    """The client IP after Uvicorn's trusted-proxy handling.
+
+    Uvicorn rewrites ``scope["client"]`` from X-Forwarded-For only for
+    configured FORWARDED_ALLOW_IPS, so the proxy must be configured and listed
+    there; otherwise every request appears to come from the proxy.
+    """
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+
+async def _send_json(
+    send: Send,
+    status_code: int,
+    detail: str,
+    headers: dict[str, str] | None = None,
+) -> None:
     body = json.dumps({"detail": detail}).encode("utf-8")
+    response_headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    for name, value in (headers or {}).items():
+        response_headers.append((name.lower().encode("ascii"), value.encode("latin-1")))
     await send(
         {
             "type": "http.response.start",
             "status": status_code,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode("ascii")),
-            ],
+            "headers": response_headers,
         }
     )
     await send({"type": "http.response.body", "body": body})
@@ -114,6 +134,16 @@ class UploadGuardMiddleware:
                     f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                 )
                 return
+
+        # A session cookie can be forged. Rate-limit the source IP before any
+        # body byte is read so a fake cookie cannot cost MAX_UPLOAD_BYTES per
+        # request. Authentication and the per-user hourly limit still run in
+        # the endpoint after parsing.
+        try:
+            await check_upload_ip_rate_limit(_client_host(scope))
+        except HTTPException as exc:
+            await _send_json(send, exc.status_code, str(exc.detail), headers=exc.headers)
+            return
 
         received = 0
         response_started = False
