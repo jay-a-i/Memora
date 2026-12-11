@@ -167,22 +167,17 @@ Alembic is authoritative from the `0001_baseline` revision onward. `db/schema.sq
 
 `alembic/env.py` derives a synchronous `postgresql+psycopg` URL from `DATABASE_URL` with SQLAlchemy's `make_url`, so credentials, special characters and query parameters are preserved. Run commands from `backend/` with the project environment loaded (the same `app.env` the API reads).
 
-Fresh database, no tables yet:
+Which command do I run?
 
-```bash
-cd backend
-alembic upgrade head
-```
+| Database state | Commands |
+| --- | --- |
+| Empty database (no tables) | `alembic upgrade head` |
+| Existing database created from the pre-hardening `db/schema.sql` plus `001_add_ingestion_lease.sql` | `alembic stamp 0001_baseline` then `alembic upgrade head` |
+| Existing database created from the current `db/schema.sql` (it already contains the `0002` changes) | `alembic stamp head` |
 
-Existing database created from `db/schema.sql` (optionally with `001_add_ingestion_lease.sql`) already has the baseline schema. Stamp it so Alembic knows that, then apply later revisions:
+The baseline runs `CREATE EXTENSION IF NOT EXISTS vector`. On a fresh database the migration role therefore needs permission to create the `vector` extension: a superuser, or a role with `CREATE` on the database while the extension is installed and available. Managed providers normally expose pgvector as an opt-in extension; enable it in their console or run the `CREATE EXTENSION` statement once as an administrator. If the extension already exists, the baseline is a no-op for it.
 
-```bash
-cd backend
-alembic stamp 0001_baseline
-alembic upgrade head        # applies 0002_file_type_and_auth_token_index
-```
-
-`0002` adds the `chk_documents_file_type` check (`pdf`, `txt`, `md`, `docx` — matching `ALLOWED_EXTENSIONS` without dots) and the `idx_auth_tokens_user_id` index used by token purge and per-user lookups. If an existing row has an unsupported `file_type`, the migration fails instead of silently keeping data the API cannot produce; correct those rows first.
+`0002_file_type_token_index` adds the `chk_documents_file_type` check (`pdf`, `txt`, `md`, `docx` — matching `ALLOWED_EXTENSIONS` without dots) and the `idx_auth_tokens_user_id` index used by token purge and per-user lookups. Its revision id is deliberately 26 characters: `alembic_version.version_num` is `VARCHAR(32)`, so a longer id makes every upgrade fail. If an existing row has an unsupported `file_type`, the migration fails instead of silently keeping data the API cannot produce; correct those rows first.
 
 Useful checks:
 
