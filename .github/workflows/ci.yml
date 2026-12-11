@@ -86,6 +86,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --dev
 
+      # Alembic imports the application settings, which read app.env. The job
+      # environment supplies DATABASE_URL; this fills in the other required
+      # settings exactly as a local operator would.
+      - name: Prepare application environment
+        run: cp app.env.example app.env
+
       - name: Apply migrations
         run: uv run alembic upgrade head
 
