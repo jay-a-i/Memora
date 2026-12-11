@@ -50,4 +50,6 @@ class AuthToken(Base):
             postgresql_where=text("used_at IS NULL"),
         ),
         Index("idx_auth_tokens_expires", "expires_at"),
+        # Token purge and per-user token lookups both filter by user_id.
+        Index("idx_auth_tokens_user_id", "user_id"),
     )

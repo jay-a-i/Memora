@@ -2,20 +2,66 @@ import logging
 import os
 import re
 import shutil
+import zipfile
 
 import docx
 import pymupdf
 import pymupdf4llm
 
 from core import settings
+from core.errors import SafeError
 
 logger = logging.getLogger(__name__)
 
 
+def _format_bytes(value: int) -> str:
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):.1f} MB".replace(".0 MB", " MB")
+    if value >= 1024:
+        return f"{value / 1024:.0f} KB"
+    return f"{value} bytes"
+
+
+def _validate_docx_archive(file_path: str) -> None:
+    """Reject a DOCX zip bomb from metadata before python-docx expands it.
+
+    Central-directory sizes are trustworthy for this purpose: a lying header
+    still has to produce the bytes to fool the parser, and the entry count and
+    ratio checks bound the work. No entry is extracted here.
+    """
+    with zipfile.ZipFile(file_path) as archive:
+        entries = archive.infolist()
+
+    if len(entries) > settings.MAX_DOCX_ENTRIES:
+        raise SafeError(
+            "The Word document contains "
+            f"{len(entries)} archive entries, exceeding the "
+            f"{settings.MAX_DOCX_ENTRIES}-entry limit."
+        )
+
+    uncompressed = sum(entry.file_size for entry in entries)
+    compressed = sum(entry.compress_size for entry in entries)
+
+    if uncompressed > settings.MAX_DOCX_UNCOMPRESSED_BYTES:
+        raise SafeError(
+            "The Word document expands to "
+            f"{_format_bytes(uncompressed)}, exceeding the "
+            f"{_format_bytes(settings.MAX_DOCX_UNCOMPRESSED_BYTES)} limit."
+        )
+
+    if compressed > 0 and uncompressed / compressed > settings.MAX_DOCX_COMPRESSION_RATIO:
+        raise SafeError(
+            "The Word document has a compression ratio of "
+            f"{uncompressed / compressed:.0f}:1, exceeding the "
+            f"{settings.MAX_DOCX_COMPRESSION_RATIO}:1 limit."
+        )
+
+
 def _doc_to_md(
     file_path: str,
-    output_md: str = "temp_output.md",
-    image_dir: str = "temp_image_dir",
+    *,
+    output_md: str,
+    image_dir: str,
     batch_size: int = 50,
     extract_images: bool | None = None,
 ) -> dict[str, str] | None:
@@ -23,7 +69,10 @@ def _doc_to_md(
 
     Args:
         file_path (str): Path to the source PDF file.
-        output_md (str, optional): Target file path for the output Markdown text.
+        output_md (str): Target file path for the output Markdown text. Required
+            so two concurrent attempts cannot share a default output.
+        image_dir (str): Directory for extracted images. Required for the same
+            reason; the function deletes anything already at this path.
         batch_size (int, optional): Number of PDF pages to process per batch to manage
             RAM usage. Defaults to 50.
         extract_images (bool, optional): Write embedded images to disk. Defaults to
@@ -52,6 +101,12 @@ def _doc_to_md(
                 logger.error("PDF has no pages: %s", file_path)
                 return None
 
+            if total_pages > settings.MAX_PDF_PAGES:
+                raise SafeError(
+                    f"The PDF has {total_pages} pages, exceeding the "
+                    f"{settings.MAX_PDF_PAGES}-page limit."
+                )
+
             with open(output_md, "w", encoding="utf-8") as f:
                 for i in range(0, total_pages, batch_size):
                     end_page = min(i + batch_size, total_pages)
@@ -69,6 +124,11 @@ def _doc_to_md(
 
         return {"output_md": output_md, "image_dir": image_dir}
 
+    except SafeError:
+        # A limit rejection carries authored, client-safe text. Do not collapse
+        # it into the generic conversion failure below.
+        _remove_partial_output(output_md)
+        raise
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
         _remove_partial_output(output_md)
@@ -86,7 +146,8 @@ def _remove_partial_output(path: str) -> None:
 
 def _docx_to_md(
     file_path: str,
-    output_md: str = "temp_output.md",
+    *,
+    output_md: str,
 ) -> dict[str, str] | None:
     """Converts a .docx file to Markdown, preserving headings, lists and order.
 
@@ -97,12 +158,14 @@ def _docx_to_md(
 
     Args:
         file_path (str): Path to the source .docx file.
-        output_md (str, optional): Target path for the Markdown output.
+        output_md (str): Target path for the Markdown output. Required so two
+            concurrent attempts cannot share a default output.
 
     Returns:
         Dict[str, str] | None: {'output_md': path} on success, else None.
     """
     try:
+        _validate_docx_archive(file_path)
         document = docx.Document(file_path)
 
         blocks: list[str] = []
@@ -128,6 +191,9 @@ def _docx_to_md(
 
         return {"output_md": output_md}
 
+    except SafeError:
+        _remove_partial_output(output_md)
+        raise
     except Exception:
         logger.exception("Input File to Markdown conversion failed for %s", file_path)
         _remove_partial_output(output_md)

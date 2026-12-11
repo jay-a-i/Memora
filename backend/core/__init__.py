@@ -1,5 +1,5 @@
 from .config import settings
-from ._limiter import check_email_rate_limit, limiter
+from ._limiter import check_email_rate_limit, check_user_rate_limit, limiter
 from .db_errors import (
     AUTHENTICATION_FAILED,
     DATABASE_RETRY_AFTER_SECONDS,
@@ -28,6 +28,7 @@ __all__ = [
     "NON_RETRYABLE_CATEGORIES",
     "SafeError",
     "check_email_rate_limit",
+    "check_user_rate_limit",
     "classify_database_error",
     "client_message",
     "limiter",

@@ -2,26 +2,43 @@ import logging
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+from sqlalchemy.engine import make_url
 
 from core import settings
 
 logger = logging.getLogger(__name__)
 
-_ASQLALCHEMY_SCHEMES = (
-    "postgresql+asyncpg://",
-    "postgresql+psycopg://",
-    "postgresql+psycopg2://",
-)
-
 
 def psycopg_dsn(database_url: str) -> str:
-    database_url = database_url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
-    for scheme in _ASQLALCHEMY_SCHEMES:
-        if database_url.startswith(scheme):
-            return database_url.replace(scheme, "postgresql://", 1)
-    return database_url
+    """Build a libpq conninfo string without string surgery on the URL.
+
+    ``make_url`` decodes percent-escaped credentials and ``make_conninfo``
+    re-escapes them for libpq, so a password containing ``@ / ? # %`` or spaces
+    works. Query options (for example ``sslmode``) are preserved.
+    """
+    url = make_url(database_url)
+
+    values: dict[str, object] = {}
+    for key, value in (
+        ("dbname", url.database),
+        ("user", url.username),
+        ("password", url.password),
+        ("host", url.host),
+        ("port", url.port),
+    ):
+        if value is not None:
+            values[key] = value
+
+    for key, value in url.query.items():
+        if isinstance(value, tuple):
+            value = value[-1] if value else None
+        if value is not None:
+            values.setdefault(key, value)
+
+    return make_conninfo(**values)
 
 
 class CheckpointerManager:
@@ -59,6 +76,9 @@ class CheckpointerManager:
 
             serde = JsonPlusSerializer(
                 allowed_json_modules=[],
+                # In the installed langgraph-checkpoint version, None means
+                # "strict": only SAFE_MSGPACK_TYPES are revived. True would
+                # allow every type, so it must never be used here.
                 allowed_msgpack_modules=None,
             )
 

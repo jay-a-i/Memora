@@ -1,12 +1,16 @@
 from ._auth import (
+    EMAIL_NOT_VERIFIED_CODE,
     EMAIL_VERIFICATION_TTL,
     PASSWORD_RESET_TTL,
     _clear_session_cookie,
     _create_session,
     _set_session_cookie,
     consume_auth_token,
+    enforce_chat_rate_limit,
+    enforce_upload_rate_limit,
     get_current_session,
     get_current_user,
+    get_verified_user,
     issue_auth_token,
 )
 from ._chat import (
@@ -18,6 +22,7 @@ from ._chat import (
 )
 
 __all__ = [
+    "EMAIL_NOT_VERIFIED_CODE",
     "EMAIL_VERIFICATION_TTL",
     "PASSWORD_RESET_TTL",
     "_claim_user_turn",
@@ -29,7 +34,10 @@ __all__ = [
     "_set_session_cookie",
     "_store_assistant_turn",
     "consume_auth_token",
+    "enforce_chat_rate_limit",
+    "enforce_upload_rate_limit",
     "get_current_session",
     "get_current_user",
+    "get_verified_user",
     "issue_auth_token",
 ]

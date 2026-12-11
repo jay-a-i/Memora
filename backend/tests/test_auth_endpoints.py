@@ -344,6 +344,50 @@ async def test_resend_verification_is_a_noop_for_verified_users(email, monkeypat
     assert db.tokens == []
 
 
+async def test_signup_succeeds_when_the_verification_email_fails(monkeypatch):
+    user = make_user(username="newuser", email="new@example.com")
+    db = EndpointDB(user)
+    monkeypatch.setattr(auth_endpoints, "hash_password", lambda _: "hashed")
+
+    async def failing_send(**kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(auth_endpoints, "send_email", failing_send)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/signup",
+            json={
+                "username": "newuser",
+                "email": "new@example.com",
+                "password": "a-long-test-password",
+            },
+        )
+
+    assert response.status_code == 201
+    assert "memora_session=" in response.headers["set-cookie"].lower()
+
+
+async def test_resend_verification_reports_a_generic_error_when_queueing_fails(monkeypatch):
+    user = make_user(email_verified_at=None)
+    db = EndpointDB(user)
+    db.sessions.append(make_session(user, token="session-token"))
+
+    monkeypatch.setattr(auth_endpoints, "_queue_email", lambda *args, **kwargs: False)
+
+    async with client_for(db) as client:
+        client.cookies.set("memora_session", "session-token")
+        response = await client.post("/auth/resend-verification")
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "60"
+    body = response.json()
+    assert body["detail"] == (
+        "Could not send the verification email right now. Please try again later."
+    )
+    assert "smtp" not in body["detail"].lower()
+
+
 async def test_resend_verification_issues_a_token_for_unverified_users(email):
     user = make_user(email_verified_at=None)
     db = EndpointDB(user)

@@ -10,15 +10,21 @@ as not exercised by these unit tests.
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 import uuid
 from collections import deque
 
 import pytest
-from sqlalchemy import Update
+from sqlalchemy import Select, Update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.elements import BindParameter
 
-from services.ingestion import MISSING_SOURCE_MESSAGE, StaleIngestionRecovery
+from services.ingestion import (
+    MISSING_SOURCE_MESSAGE,
+    ProcessFile,
+    StaleIngestionRecovery,
+)
 from tests.support import FakeResult
 
 
@@ -54,6 +60,12 @@ class RecoverySession:
             result.rowcount = 1
             return result
 
+        if isinstance(statement, Select):
+            self.controller.select_statements.append(statement)
+            return FakeResult(
+                [(document_id,) for document_id in self.controller.processing_ids]
+            )
+
         raise AssertionError(f"Unexpected statement: {statement!r}")
 
     async def commit(self) -> None:
@@ -65,7 +77,9 @@ class RecoveryController:
         self.claim_batches = deque(claim_batches)
         self.claim_statements: list[Update] = []
         self.update_statements: list[Update] = []
+        self.select_statements: list[Select] = []
         self.updates: list[dict[str, object]] = []
+        self.processing_ids: set[uuid.UUID] = set()
         self.sessions: list[RecoverySession] = []
         self.active_sessions = 0
         self.commits = 0
@@ -318,3 +332,96 @@ async def test_start_runs_one_pass_and_stop_cancels_the_loop(tmp_path):
 
     assert recovery._loop_task is None
     assert controller.claim_statements
+
+
+def _age(path, seconds: int) -> None:
+    stamp = time.time() - seconds
+    os.utime(path, (stamp, stamp))
+
+
+async def test_orphan_sweep_removes_only_old_files_without_a_processing_row(tmp_path):
+    max_age = 86400
+    old_orphan = uuid.uuid4()
+    old_active = uuid.uuid4()
+    old_images = uuid.uuid4()
+    old_converted = uuid.uuid4()
+    recent_orphan = uuid.uuid4()
+
+    orphan_source = tmp_path / f"{old_orphan}_report.pdf"
+    orphan_source.write_text("pdf", encoding="utf-8")
+    _age(orphan_source, max_age * 3)
+
+    active_source = tmp_path / f"{old_active}_report.pdf"
+    active_source.write_text("pdf", encoding="utf-8")
+    _age(active_source, max_age * 3)
+
+    image_dir = tmp_path / f"{old_images}_run_images"
+    image_dir.mkdir()
+    (image_dir / "page-1.png").write_bytes(b"png")
+    _age(image_dir, max_age * 3)
+
+    converted = tmp_path / f"{old_converted}_run_converted.md"
+    converted.write_text("# text", encoding="utf-8")
+    _age(converted, max_age * 3)
+
+    fresh_source = tmp_path / f"{recent_orphan}_report.pdf"
+    fresh_source.write_text("pdf", encoding="utf-8")
+
+    unrelated = tmp_path / "notes.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+    _age(unrelated, max_age * 3)
+
+    controller = RecoveryController([[]])
+    controller.processing_ids = {old_active}
+    recovery = _recovery(controller, FakeProcessor(), tmp_path)
+
+    removed = await recovery.sweep_orphaned_uploads()
+
+    assert removed == 3
+    assert not orphan_source.exists()
+    assert not image_dir.exists()
+    assert not converted.exists()
+    assert active_source.exists()
+    assert fresh_source.exists()
+    assert unrelated.exists()
+    assert len(controller.select_statements) == 1
+
+
+async def test_orphan_sweep_scans_and_deletes_in_worker_threads(tmp_path, monkeypatch):
+    orphan = tmp_path / f"{uuid.uuid4()}_report.pdf"
+    orphan.write_text("pdf", encoding="utf-8")
+    _age(orphan, 86400 * 3)
+
+    controller = RecoveryController([[]])
+    recovery = _recovery(controller, FakeProcessor(), tmp_path)
+
+    calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def record(func, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("services.ingestion.asyncio.to_thread", record)
+
+    assert await recovery.sweep_orphaned_uploads() == 1
+    assert not orphan.exists()
+
+    # Discovery (isdir/scandir/stat) and recursive deletion are both blocking
+    # and must each run in a worker thread, not on the event loop.
+    assert any(getattr(func, "__name__", None) == "_discover" for func in calls)
+    assert any(func is ProcessFile._cleanup for func in calls)
+
+
+async def test_orphan_sweep_is_a_noop_without_a_processing_dir_or_when_stopping(tmp_path):
+    controller = RecoveryController([[]])
+    recovery = _recovery(controller, FakeProcessor(), tmp_path / "missing")
+
+    assert await recovery.sweep_orphaned_uploads() == 0
+
+    recovery.upload_dir = str(tmp_path)
+    recovery._stopping = True
+    (tmp_path / f"{uuid.uuid4()}_file.pdf").write_text("pdf", encoding="utf-8")
+
+    assert await recovery.sweep_orphaned_uploads() == 0
+    assert controller.select_statements == []

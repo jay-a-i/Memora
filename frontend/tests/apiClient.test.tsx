@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiError, http, parseRetryAfter } from '../src/api/client';
+import {
+  ApiError,
+  EMAIL_NOT_VERIFIED_CODE,
+  extractErrorBody,
+  extractErrorDetail,
+  http,
+  parseRetryAfter,
+} from '../src/api/client';
 
 function errorResponse(status: number, retryAfter?: string) {
   const headers = new Headers();
@@ -78,5 +85,37 @@ describe('ApiError transport', () => {
 
     expect(error.isNetworkError).toBe(true);
     expect(error.retryAfterMs).toBeNull();
+  });
+});
+
+describe('extractErrorBody', () => {
+  it('keeps the code from a structured detail object', () => {
+    expect(
+      extractErrorBody({
+        detail: {
+          code: EMAIL_NOT_VERIFIED_CODE,
+          message: 'Verify your email address to use this feature.',
+        },
+      }),
+    ).toEqual({
+      code: EMAIL_NOT_VERIFIED_CODE,
+      message: 'Verify your email address to use this feature.',
+    });
+  });
+
+  it('still reads plain string details', () => {
+    expect(extractErrorDetail({ detail: 'Not authenticated' })).toBe('Not authenticated');
+    expect(extractErrorBody({ detail: 'Not authenticated' })).toEqual({
+      message: 'Not authenticated',
+      code: null,
+    });
+  });
+
+  it('recognises the verification code on ApiError', () => {
+    const error = new ApiError('Verify your email.', 403, false, null, EMAIL_NOT_VERIFIED_CODE);
+    expect(error.isEmailNotVerified).toBe(true);
+    expect(new ApiError('Forbidden.', 403).isEmailNotVerified).toBe(false);
+    const unauthorized = new ApiError('Forbidden.', 401, false, null, EMAIL_NOT_VERIFIED_CODE);
+    expect(unauthorized.isEmailNotVerified).toBe(false);
   });
 });

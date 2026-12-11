@@ -33,26 +33,34 @@ blocked by preflight.
 | `npm run build` | Typecheck, then production build |
 | `npm run preview` | Serve the built output |
 | `npm run typecheck` | Types only |
-| `npm test` | Focused Vitest hook suite (document polling) |
+| `npm test` | Focused Vitest suite (SSE parser, auth session, chat, document polling) |
 
 ## Testing
 
-`npm test` runs the Vitest suite in `tests/`. It uses jsdom only to render the
-`useDocuments` hook and fake timers to exercise the scheduler:
+`npm test` runs the Vitest suite in `tests/`. It uses jsdom to render hooks and
+fake timers to exercise schedulers:
 
-- 2.5-second cadence while a document is `PROCESSING`, stopping when quiescent
-  or when the only documents are `FAILED`.
-- 2/4/8/16/30-second exponential backoff with jitter after `503`/network
-  failures, capped at 30 seconds locally.
-- `Retry-After` parsed as integer seconds or an HTTP-date, validated, and used
-  as a floor: `max(local backoff, server delay)`, capped at 60 seconds.
-- No retry after `401`, `422` or other non-retryable `4xx` responses.
-- Backoff reset after a successful refresh.
-- Single-flight manual refreshes and upload-triggered refreshes.
-- Timers cleaned up on unmount; documents preserved when a refresh or delete
-  fails.
-
-No browser runner is installed; the suite renders only the `useDocuments` hook.
+- `sse.ts`: frames split across chunk boundaries, CRLF and multi-line `data:`
+  fields, comments, unknown event types, malformed JSON, the `[DONE]` sentinel,
+  a stream that ends without it, structured error bodies, caller aborts, the
+  idle watchdog, and keep-alive comments resetting that watchdog without
+  dispatching events.
+- `AuthContext`: valid session, `401` clears the session, `503` shows a
+  retryable unavailable state, `reportUnauthorized` from any request, and a
+  failed refresh that keeps the current user.
+- `useChat`: a new turn sends one stable `turn_id`, a stream without `[DONE]`
+  becomes an interrupted (resumable) turn, retry reuses the original `turn_id`,
+  stop aborts without an error, and an ambiguous failure returns the question
+  to the composer.
+- `useDocuments`: 2.5-second cadence while a document is `PROCESSING`, stopping
+  when quiescent or when the only documents are `FAILED`; 2/4/8/16/30-second
+  exponential backoff with jitter after `503`/network failures, capped at 30
+  seconds locally; `Retry-After` parsed as integer seconds or an HTTP-date,
+  validated, and used as a floor (`max(local backoff, server delay)`, capped at
+  60 seconds); no retry after `401`, `422` or other non-retryable `4xx`
+  responses; backoff reset after a successful refresh; single-flight manual
+  refreshes and upload-triggered refreshes; timers cleaned up on unmount;
+  documents preserved when a refresh or delete fails.
 
 ## Configuration
 
@@ -60,12 +68,25 @@ No browser runner is installed; the suite renders only the `useDocuments` hook.
 | --- | --- |
 | `VITE_API_BASE_URL` | API root, including the `/api/v1` prefix |
 
+`VITE_API_BASE_URL` is required for `npm run build`. The Vite config fails the
+build when it is missing, and `src/config.ts` also throws if a production
+bundle is somehow created without it, so a deploy cannot silently point at
+`http://localhost:8000`. `npm run dev` keeps the localhost fallback for
+convenience. Copy `.env.example` to `.env` for local development.
+
 Authentication uses the backend's PostgreSQL-backed HttpOnly
 `memora_session` cookie. Every request — including the SSE `fetch()` — sends
 `credentials: 'include'`; no token or API key is stored in localStorage,
 sessionStorage or React state. `AuthProvider` resolves the session with
 `GET /auth/me` before the app renders and returns the UI to the sign-in screen
 when the backend reports an expired session.
+
+An account whose email is not verified stays signed in but sees an
+`EmailVerificationNotice` in the workspace. Chat, session creation and uploads
+are refused by the backend with the stable `email_not_verified` code; the
+notice offers the existing resend action instead of redirecting, so a missing
+mail cannot create a navigation loop. `ApiError` keeps that code alongside the
+human-readable message.
 
 ## Backend contract
 
@@ -97,6 +118,13 @@ Four contract details that drove real implementation decisions:
    carry the session cookie, neither of which `EventSource` supports by
    default. The stream is read from a `fetch()` `ReadableStream` with
    `credentials: 'include'` and parsed in `src/utils/sse.ts`.
+   The parser aborts and surfaces an `ApiError` after 60 seconds without
+   received bytes (`SSE_IDLE_TIMEOUT_MS`), so a dead connection cannot leave a
+   turn spinning forever. The backend sends `: keep-alive` comment frames while
+   the agent is silent; they reset that timer but never dispatch an event.
+   `[DONE]` is the only terminal success marker: a clean EOF without it is
+   treated by `useChat` as an interrupted turn that can be resumed with the
+   same `turn_id`, not as a completed answer.
 
 2. **The server discards text emitted before a tool boundary.** `chat.py`
    resets `current_parts` on both `tool_start` and `tool_end` and persists only
