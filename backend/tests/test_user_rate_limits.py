@@ -154,3 +154,27 @@ async def test_concurrent_ingestion_quota_is_rejected_before_the_file_is_read(
     assert "already being processed" in raised.value.detail
     assert upload.read_calls == 0
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_quota_is_rechecked_under_an_advisory_lock_after_the_upload(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "MAX_DOCUMENTS_PER_USER", 2)
+    # Preflight: 0 documents, 0 processing. Final check: 2 documents.
+    db = CountDB([0, 0, 2, 0])
+    upload = Upload()
+
+    with pytest.raises(HTTPException) as raised:
+        await _call_upload(db, upload)
+
+    assert raised.value.status_code == 409
+    assert "document limit" in raised.value.detail.lower()
+    assert upload.read_calls > 0
+    assert db.rollbacks >= 1
+    assert db.added == []
+    assert list(tmp_path.iterdir()) == []
+    assert any(
+        "pg_advisory_xact_lock" in str(statement).lower()
+        for statement in db.statements
+    )

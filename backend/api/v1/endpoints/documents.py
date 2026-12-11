@@ -12,7 +12,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,44 @@ from services import ProcessFile
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+async def _document_quota_error(db: AsyncSession, user_id) -> str | None:
+    """Return a client-safe quota message, or ``None`` when another is allowed.
+
+    Called once before the body is read (cheap rejection) and again inside the
+    advisory-lock transaction that performs the insert (race-free decision).
+    """
+    document_count = (
+        await db.execute(
+            select(func.count()).select_from(Document).where(Document.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+
+    if (document_count or 0) >= settings.MAX_DOCUMENTS_PER_USER:
+        return (
+            "You have reached the document limit. Delete an existing document "
+            "before uploading another."
+        )
+
+    processing_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.user_id == user_id,
+                Document.status == DocumentStatus.PROCESSING.value,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if (processing_count or 0) >= settings.MAX_CONCURRENT_INGESTIONS_PER_USER:
+        return (
+            "Too many documents are already being processed. Wait for one to "
+            "finish before uploading another."
+        )
+
+    return None
 
 
 @router.post(
@@ -70,40 +108,13 @@ async def upload_document(
 
     # Quotas are checked before the byte stream is written to disk. The two
     # counts are deliberately separate: a user may have many COMPLETED
-    # documents but only a few live ingestions.
-    document_count = (
-        await db.execute(
-            select(func.count()).select_from(Document).where(Document.user_id == current_user.id)
-        )
-    ).scalar_one_or_none()
-
-    if (document_count or 0) >= settings.MAX_DOCUMENTS_PER_USER:
+    # documents but only a few live ingestions. This preflight is repeated
+    # under an advisory lock after the file is written; it alone is racy.
+    quota_error = await _document_quota_error(db, current_user.id)
+    if quota_error is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "You have reached the document limit. Delete an existing document "
-                "before uploading another."
-            ),
-        )
-
-    processing_count = (
-        await db.execute(
-            select(func.count())
-            .select_from(Document)
-            .where(
-                Document.user_id == current_user.id,
-                Document.status == DocumentStatus.PROCESSING.value,
-            )
-        )
-    ).scalar_one_or_none()
-
-    if (processing_count or 0) >= settings.MAX_CONCURRENT_INGESTIONS_PER_USER:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Too many documents are already being processed. Wait for one to "
-                "finish before uploading another."
-            ),
+            detail=quota_error,
         )
 
     # Authentication has already executed its SELECT. End that transaction
@@ -162,6 +173,24 @@ async def upload_document(
         + func.make_interval(0, 0, 0, 0, 0, 0, settings.INGEST_LEASE_SECONDS),
     )
     try:
+        # The preflight counts ran in a transaction that was committed before
+        # the file was streamed. Re-check under a transaction-scoped advisory
+        # lock so two uploads for one user cannot both observe free capacity.
+        # The lock is released by this commit/rollback; no connection is held
+        # during the slow part of the upload.
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:lock_key AS text), 0))"),
+            {"lock_key": f"memora:upload-quota:{current_user.id}"},
+        )
+        quota_error = await _document_quota_error(db, current_user.id)
+        if quota_error is not None:
+            await db.rollback()
+            _discard_partial_upload(temp_file_path)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=quota_error,
+            )
+
         db.add(new_doc)
         await db.commit()
     except asyncio.CancelledError:
@@ -169,6 +198,9 @@ async def upload_document(
         # source: deleting it could strand a committed PROCESSING row. If the
         # commit did not happen, the file is an orphan; a leaked temporary file
         # is safer than deleting the input of a live row.
+        raise
+    except HTTPException:
+        # The final quota check already removed the file and rolled back.
         raise
     except SQLAlchemyError:
         # Connectivity failures must reach the app-level handler so they become
