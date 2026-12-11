@@ -25,7 +25,14 @@ TEST_ENV = {
     "ENABLE_API_DOCS": "false",
     "LOG_FILE": "",
     "LOG_FORMAT": "text",
-    "DATABASE_URL": "postgresql+asyncpg://test:test@localhost:5432/memora_test",
+    # Integration runs set TEST_DATABASE_URL to a disposable pgvector database.
+    # Point the application's own engine at it too, so startup/runtime checks
+    # (AsyncSessionLocal, verify_embedding_dimensions, AuthTokenPurger) never
+    # drift to the fake unit-test URL. Unit runs keep the unreachable fake URL.
+    "DATABASE_URL": os.environ.get(
+        "TEST_DATABASE_URL",
+        "postgresql+asyncpg://test:test@localhost:5432/memora_test",
+    ),
     "DB_ECHO": "false",
     "DB_POOL_SIZE": "5",
     "DB_MAX_OVERFLOW": "0",

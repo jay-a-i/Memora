@@ -165,7 +165,7 @@ A cancelled status write leaves the document `PROCESSING` with its lease, so the
 
 Alembic is authoritative from the `0001_baseline` revision onward. `db/schema.sql` stays in the repository as a readable snapshot for fresh installations and is updated in the same commit as any schema change; it is not an alternative migration path. The application **never** runs migrations on startup.
 
-`alembic/env.py` derives a synchronous `postgresql+psycopg` URL from `DATABASE_URL` with SQLAlchemy's `make_url`, so credentials, special characters and query parameters are preserved. Run commands from `backend/` with the project environment loaded (the same `app.env` the API reads).
+`alembic/env.py` uses the `sqlalchemy.url` option when a caller sets it (the integration suite does) and otherwise derives a synchronous `postgresql+psycopg` URL from `DATABASE_URL` with SQLAlchemy's `make_url`, so credentials, special characters and query parameters are preserved. Run commands from `backend/` with the project environment loaded (the same `app.env` the API reads).
 
 Which command do I run?
 

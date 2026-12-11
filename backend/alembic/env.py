@@ -34,10 +34,20 @@ target_metadata = Base.metadata
 
 
 def sync_database_url() -> str:
-    """Build the psycopg URL from the configured async URL."""
-    from core.config import settings
+    """Return a psycopg URL, preferring an explicit ``sqlalchemy.url``.
 
-    url = make_url(settings.DATABASE_URL)
+    Tests and tooling can point Alembic at a disposable database without
+    changing the application settings. When no URL is set, derive it from the
+    one source of truth, ``settings.DATABASE_URL``.
+    """
+    configured = config.get_main_option("sqlalchemy.url")
+    if configured:
+        url = make_url(configured)
+    else:
+        from core.config import settings
+
+        url = make_url(settings.DATABASE_URL)
+
     return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
 
