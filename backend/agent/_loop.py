@@ -1,13 +1,16 @@
 import json
 import logging
 
-from langchain_core.messages import SystemMessage, ToolMessage, trim_messages
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage, trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from sqlalchemy.exc import SQLAlchemyError
 
 from core import client_message, settings
+from services.metering import UsageMeter
+from services.pricing import flat_cost_units, llm_cost_units
 from tools import (
     _TOOL_ERROR_MESSAGES, _TOOL_LABELS, TOOLS_MAP, 
     build_sources, is_envelope, tool_schemas, 
@@ -28,6 +31,9 @@ llm = ChatOpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=settings.OPENROUTER_API_KEY,
     streaming=True,
+    # Usage metadata is only emitted by OpenRouter while streaming. Without
+    # this the node has no token counts to meter and must estimate them.
+    stream_usage=True,
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
@@ -75,6 +81,48 @@ def _user_id_of(runtime: Runtime | None):
     if isinstance(context, dict):
         return context.get("user_id")
     return getattr(context, "user_id", None)
+
+
+def _meter_of(runtime: Runtime | None) -> UsageMeter | None:
+    """Pulls the per-turn usage meter out of the run context."""
+    if runtime is None:
+        return None
+    context = getattr(runtime, "context", None)
+    if isinstance(context, AgentContext):
+        return context.meter
+    if isinstance(context, dict):
+        return context.get("meter")
+    return getattr(context, "meter", None)
+
+
+def _record_llm_usage(meter: UsageMeter, response: AIMessage, messages: list) -> None:
+    """Record real token usage, or a marked estimate when it is missing."""
+    usage = getattr(response, "usage_metadata", None) or {}
+    input_tokens = int(usage.get("input_tokens") or 0)
+    output_tokens = int(usage.get("output_tokens") or 0)
+
+    if input_tokens > 0 or output_tokens > 0:
+        meter.add_llm(
+            model=settings.LLM,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            units=llm_cost_units(settings.LLM, input_tokens, output_tokens),
+        )
+        return
+
+    # Cached and reasoning tokens are deliberately billed as normal input and
+    # output, matching the conservative policy in the task.
+    estimated_input = count_tokens_approximately(messages, tools=tool_schemas)
+    estimated_output = count_tokens_approximately(
+        [AIMessage(content=_content_as_text(response.content))]
+    )
+    meter.add_llm(
+        model=settings.LLM,
+        input_tokens=estimated_input,
+        output_tokens=estimated_output,
+        units=llm_cost_units(settings.LLM, estimated_input, estimated_output),
+        estimated=True,
+    )
 
 
 def _normalise_tool_result(tool_name: str, raw_result: object) -> dict:
@@ -147,7 +195,35 @@ async def llm_node(state: AgentState, runtime: Runtime):
         include_system=True,
     )
 
+    meter = _meter_of(runtime)
+
+    # Stop before spending more once the turn has reached its cap. The answer
+    # is a normal final message, so the graph ends without a tool call.
+    if meter is not None and meter.total_units >= settings.MAX_TURN_CREDIT_UNITS:
+        logger.info(
+            "Turn credit cap reached (%s >= %s units); skipping the model call",
+            meter.total_units,
+            settings.MAX_TURN_CREDIT_UNITS,
+        )
+        return {
+            "messages": [
+                AIMessage(
+                    content=(
+                        "This message reached the per-message usage limit. "
+                        "Send a shorter follow-up or start a new message."
+                    )
+                )
+            ]
+        }
+
+    prompt_tokens = count_tokens_approximately(_messages, tools=tool_schemas)
+    if meter is not None:
+        meter.begin_call(prompt_tokens)
+
     response = await llm.ainvoke(_messages)
+
+    if meter is not None:
+        _record_llm_usage(meter, response, _messages)
 
     if not getattr(response, "tool_calls", None):
         text = _content_as_text(response.content)
@@ -189,6 +265,7 @@ async def tool_executor(state: AgentState, runtime: Runtime):
     tool_responses = []
     db_session = _session_of(runtime)
     user_id = _user_id_of(runtime)
+    meter = _meter_of(runtime)
 
     writer = runtime.stream_writer
 
@@ -248,6 +325,11 @@ async def tool_executor(state: AgentState, runtime: Runtime):
                     )
 
             envelope = tool_error(tool_name, message=_safe_tool_error(tool_name, e))
+
+        # Tavily charges for the search even when it returns no results, so a
+        # legitimate empty envelope is billable; only a failed call is free.
+        if tool_name == "web_search" and meter is not None and envelope.get("status") != "error":
+            meter.add_flat("web_search", flat_cost_units("web_search"))
 
         try:
             sources = build_sources(

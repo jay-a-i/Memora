@@ -3,7 +3,7 @@ import { ApiError } from '../api/client';
 import { getSessionHistory } from '../api/chat';
 import { streamChat } from '../utils/sse';
 import { MAX_MESSAGE_CHARS } from '../config';
-import type { ChatMessageDto, RetrievalSource } from '../types/api';
+import type { ChatMessageDto, CreditUsageDto, RetrievalSource } from '../types/api';
 
 /** A message as the UI needs it: the DTO plus client-only render state. */
 export interface ChatMessage {
@@ -54,6 +54,8 @@ export interface UseChatOptions {
   ensureSession: () => Promise<string>;
   /** Called after a turn completes so the session list can reorder. */
   onTurnComplete?: () => void;
+  /** Called with the charge and new balance from a completed turn. */
+  onUsage?: (usage: CreditUsageDto) => void;
 }
 
 export interface UseChatResult {
@@ -205,6 +207,7 @@ export function useChat({
   sessionId,
   ensureSession,
   onTurnComplete,
+  onUsage,
 }: UseChatOptions): UseChatResult {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -249,6 +252,8 @@ export function useChat({
   // Read inside the stream callbacks, which must not re-subscribe on change.
   const onTurnCompleteRef = useRef(onTurnComplete);
   onTurnCompleteRef.current = onTurnComplete;
+  const onUsageRef = useRef(onUsage);
+  onUsageRef.current = onUsage;
 
   const setPendingTurn = useCallback((turn: PendingTurn | null) => {
     pendingTurnRef.current = turn;
@@ -583,6 +588,7 @@ export function useChat({
 
               case 'done':
                 sawDone = true;
+                if (event.usage) onUsageRef.current?.(event.usage);
                 patchStream({ streaming: false });
                 break;
 
@@ -636,7 +642,15 @@ export function useChat({
           const apiError = toApiError(cause, 'The response stream was interrupted.');
           markRunningTools('failed');
           patchStream({ streaming: false, failed: true });
-          setError(apiError);
+          // A 402 is conclusive (the backend gates before claiming the turn),
+          // so explain it in user terms and keep the question editable.
+          const displayError = apiError.isInsufficientCredits
+            ? new ApiError(
+                'Not enough credits to send this message. Your question was kept; add credits and send it again.',
+                402,
+              )
+            : apiError;
+          setError(displayError);
 
           if (apiError.isConflict) {
             /*
@@ -653,8 +667,8 @@ export function useChat({
             reloadRef.current(targetSessionId);
           } else if (apiError.isClientRejection) {
             /*
-             * 400/401/403/404/422 are decided before a turn is claimed. Put
-             * the question back into the composer for editing instead of
+             * 400/401/402/403/404/422 are decided before a turn is claimed.
+             * Put the question back into the composer for editing instead of
              * leaving a resume marker that can never complete.
              */
             if (pendingTurnRef.current?.turnId === turnId) {

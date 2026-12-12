@@ -16,7 +16,12 @@ import {
   extractErrorBody,
   reportUnauthorized,
 } from '../api/client';
-import type { ChatRequestDto, RetrievalSource, StreamEvent } from '../types/api';
+import type {
+  ChatRequestDto,
+  CreditUsageDto,
+  RetrievalSource,
+  StreamEvent,
+} from '../types/api';
 
 /** The backend's terminal sentinel, sent as a bare `data: [DONE]`. */
 const DONE_SENTINEL = '[DONE]';
@@ -40,6 +45,24 @@ function isDoneSentinel(data: string): boolean {
  * partially-typed event is skipped rather than thrown on, so an added event
  * type degrades to "ignored" instead of breaking the stream.
  */
+/**
+ * Validates the additive `usage` payload on a done event.
+ *
+ * Both fields are decimal strings. A malformed payload is dropped rather than
+ * forwarded with partial data, so the balance display keeps its last value.
+ */
+function parseUsage(raw: unknown): CreditUsageDto | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const usage = raw as Record<string, unknown>;
+  if (typeof usage.credits_charged !== 'string' || typeof usage.balance !== 'string') {
+    return null;
+  }
+  return {
+    credits_charged: usage.credits_charged,
+    balance: usage.balance,
+  };
+}
+
 function parseEvent(data: string): StreamEvent | null {
   let payload: unknown;
   try {
@@ -74,11 +97,14 @@ function parseEvent(data: string): StreamEvent | null {
         ...(typeof event.status === 'string' ? { status: event.status } : {}),
       };
 
-    case 'done':
+    case 'done': {
+      const usage = parseUsage(event.usage);
       return {
         type: 'done',
         session_id: typeof event.session_id === 'string' ? event.session_id : '',
+        ...(usage ? { usage } : {}),
       };
+    }
 
     case 'error':
       return {

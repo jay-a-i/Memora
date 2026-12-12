@@ -28,6 +28,11 @@ class FakeResult:
     def scalar_one_or_none(self) -> Any | None:
         return self._rows[0] if self._rows else None
 
+    def scalar_one(self) -> Any:
+        if len(self._rows) != 1:
+            raise AssertionError(f"expected exactly one row, got {len(self._rows)}")
+        return self._rows[0]
+
     def one_or_none(self) -> Any | None:
         return self._rows[0] if self._rows else None
 

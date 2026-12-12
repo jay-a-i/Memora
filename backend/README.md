@@ -174,11 +174,13 @@ Which command do I run?
 | --- | --- |
 | Empty database (no tables) | `alembic upgrade head` |
 | Existing database created from the pre-hardening `db/schema.sql` plus `001_add_ingestion_lease.sql` | `alembic stamp 0001_baseline` then `alembic upgrade head` |
-| Existing database created from the current `db/schema.sql` (it already contains the `0002` changes) | `alembic stamp head` |
+| Existing database created from the current `db/schema.sql` (it already contains the `0002` and `0003` changes) | `alembic stamp head` |
 
 The baseline runs `CREATE EXTENSION IF NOT EXISTS vector`. On a fresh database the migration role therefore needs permission to create the `vector` extension: a superuser, or a role with `CREATE` on the database while the extension is installed and available. Managed providers normally expose pgvector as an opt-in extension; enable it in their console or run the `CREATE EXTENSION` statement once as an administrator. If the extension already exists, the baseline is a no-op for it.
 
 `0002_file_type_token_index` adds the `chk_documents_file_type` check (`pdf`, `txt`, `md`, `docx` — matching `ALLOWED_EXTENSIONS` without dots) and the `idx_auth_tokens_user_id` index used by token purge and per-user lookups. Its revision id is deliberately 26 characters: `alembic_version.version_num` is `VARCHAR(32)`, so a longer id makes every upgrade fail. If an existing row has an unsupported `file_type`, the migration fails instead of silently keeping data the API cannot produce; correct those rows first.
+
+`0003_credits` adds `credit_accounts` and `credit_ledger`. `db/schema.sql` mirrors both tables, so a database created from the snapshot is stamped `head`; an existing database at `0002` upgrades normally.
 
 Useful checks:
 
@@ -208,6 +210,24 @@ The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chun
 
 - **No hidden reasoning controls are sent.** `agent/_loop.py` no longer passes `reasoning={"effort": "high", "summary": "auto"}` (or `reasoning_effort`). Those fields were introduced without a documented requirement and are not supported uniformly by OpenRouter models; they also change latency and token usage. `tests/test_llm_request.py` builds the actual chat request payload and asserts that neither key is present.
 - If reasoning controls are needed later, add an explicit, validated setting and document the supported models. Do not hard-code provider-specific fields in the graph module.
+
+## Credits and billing
+
+Stored amounts are signed integer credit units (`BIGINT`), never floating point. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` entries are negative, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
+
+`POST /chat/stream` charges per model call from the `usage_metadata` returned while streaming is enabled, plus a flat `WEB_SEARCH_CREDIT_UNITS` per successful Tavily search. Reasoning tokens are included in the reported output count, and embeddings are not charged. Before each model call the turn's recorded cost is checked against `MAX_TURN_CREDIT_UNITS`. A run that would start below `MIN_CREDIT_UNITS_TO_START` gets `402` with the current balance; an account already running `MAX_CONCURRENT_RUNS_PER_USER` turns gets `429`. Both gates run before the turn is claimed, so the question can be retried after a top-up or after a run finishes. Settlement happens exactly once per run, including client disconnects, in its own session; it clamps the balance at zero and writes no row when the charge is zero. The final `done` event carries additive `usage` with `credits_charged` and `balance` as decimal strings. Replaying a completed turn is free and emits no `usage`. Signup grants apply once on the unverified → verified transition and only when `SIGNUP_GRANT_UNITS > 0`; a grant failure is logged without failing verification.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `MODEL_PRICES` | required | JSON map of model id to `{"input_per_mtok_usd": "...", "output_per_mtok_usd": "..."}` decimal strings. The configured `LLM` must have an entry or startup fails. |
+| `CREDIT_UNITS_PER_USD` | `1000` | Credit units equivalent to one US dollar of provider spend before markup. |
+| `CREDIT_UNITS_PER_CREDIT` | `1000` | Credit units in one user-facing credit (display conversion only). |
+| `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. |
+| `WEB_SEARCH_CREDIT_UNITS` | `1000` | Flat charge for one successful Tavily search. |
+| `MAX_TURN_CREDIT_UNITS` | `20000` | Per-turn cap checked before each model call. |
+| `MIN_CREDIT_UNITS_TO_START` | `100` | Minimum balance required to start a non-replay run; below it the API returns `402`. |
+| `MAX_CONCURRENT_RUNS_PER_USER` | `2` | In-process per-user cap on simultaneous runs; above it the API returns `429`. |
+| `SIGNUP_GRANT_UNITS` | `0` | Opt-in trial grant applied on email verification. `0` disables it. |
 
 ## Backend contract
 

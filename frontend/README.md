@@ -33,7 +33,7 @@ blocked by preflight.
 | `npm run build` | Typecheck, then production build |
 | `npm run preview` | Serve the built output |
 | `npm run typecheck` | Types only |
-| `npm test` | Focused Vitest suite (SSE parser, auth session, chat, document polling) |
+| `npm test` | Focused Vitest suite (SSE parser, auth session, chat, credits, document polling) |
 
 ## Testing
 
@@ -111,6 +111,9 @@ both derived from the backend Pydantic schemas. No component calls `fetch`.
 | `GET /documents/{id}` | Current ingestion status |
 | `GET /documents/{id}/chunks` | `chunk_index`, `content`, `metadata` |
 | `DELETE /documents/{id}` | 204; chunks cascade |
+| `GET /billing/balance` | Integer units plus a decimal credit string |
+| `GET /billing/ledger` | Newest-first keyset page; accepts `limit` and `before_id` |
+| `POST /admin/credits/grant` | Admin only; body carries the idempotency key |
 
 Four contract details that drove real implementation decisions:
 
@@ -261,6 +264,8 @@ Password reset flow is available via public `/forgot-password` and `/reset-passw
 
 **Rate limiting:** Redis outages produce a controlled 503 with a `Retry-After: 5` header; the limiter never fails open.
 
+**Credits:** The chat header shows the account balance as the backend's decimal credit string; the UI never parses it as a float. `useCredits` loads it with `GET /billing/balance` when the authenticated workspace mounts and the final `done` event of a turn updates it from `usage.balance`. A `402` from `POST /chat/stream` is shown as a "Not enough credits" notice, the question is returned to the composer, and the balance is refreshed. Because the backend checks credits before claiming the turn, the same question can be sent again after a top-up; a free replay of a completed turn succeeds even at zero balance.
+
 ## Recent changes
 
 - Auth contract moved to cookie‑only sessions; TokenResponse removed from schemas.
@@ -278,3 +283,4 @@ Password reset flow is available via public `/forgot-password` and `/reset-passw
 - Polling honours a validated server `Retry-After` as a floor on local backoff and stops retrying non-retryable `4xx` responses.
 - Ingestion now uses database leases, heartbeats and attempt fencing; stale `PROCESSING` documents are recovered after a restart without duplicate chunks or resurrecting deleted rows.
 - Routes are lazy-loaded, splitting the chat workspace from the public pages and removing the single >500 kB bundle warning.
+- The chat header shows the credit balance from `GET /billing/balance` and updates it from `done.usage`; a `402` keeps the question editable and explains that credits are required.

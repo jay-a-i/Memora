@@ -1,0 +1,43 @@
+"""Argument validation in the credits service, without a database."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from services.credits import credits_as_text, grant, settle_usage
+
+
+class NoDatabase:
+    async def execute(self, *_args, **_kwargs):  # pragma: no cover
+        raise AssertionError("database must not be touched")
+
+    async def commit(self) -> None:  # pragma: no cover
+        raise AssertionError("database must not be touched")
+
+
+async def test_grant_rejects_the_usage_kind():
+    with pytest.raises(ValueError, match="grant kind"):
+        await grant(NoDatabase(), uuid.uuid4(), 10, "usage", "bad")
+
+
+async def test_grant_rejects_negative_units():
+    with pytest.raises(ValueError, match="cannot be negative"):
+        await grant(NoDatabase(), uuid.uuid4(), -1, "grant", "bad")
+
+
+async def test_settle_rejects_negative_units():
+    with pytest.raises(ValueError, match="cannot be negative"):
+        await settle_usage(NoDatabase(), uuid.uuid4(), -1, "bad")
+
+
+async def test_a_zero_settle_returns_zero_without_touching_the_database():
+    assert await settle_usage(NoDatabase(), uuid.uuid4(), 0, "free") == 0
+
+
+def test_units_are_formatted_as_credits_without_float_rounding():
+    assert credits_as_text(0) == "0"
+    assert credits_as_text(1) == "0.001"
+    assert credits_as_text(1500) == "1.5"
+    assert credits_as_text(1_000_000) == "1000"
