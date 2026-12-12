@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -39,7 +39,7 @@ from api.v1.utils import (
     thread_id_for,
 )
 from core import log_and_client_message, settings
-from db import ChatSession, User, get_db
+from db import AsyncSessionLocal, ChatSession, User, get_db
 from schemas import (
     ChatHistoryResponseSchema,
     ChatMessageSchema,
@@ -49,10 +49,81 @@ from schemas import (
     ChatSessionUpdateSchema,
     MessageRole,
 )
+from services.credits import credits_as_text, ensure_account, get_balance, settle_usage
+from services.metering import UsageMeter
+from services.run_limits import run_limiter
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Strong references to settlements that outlive a cancelled stream. asyncio
+# only keeps weak references to tasks, so a fire-and-forget settle could be
+# garbage collected before it writes the ledger row.
+_background_settles: set[asyncio.Task] = set()
+
+
+async def _settle_in_new_session(
+    *,
+    user_id: uuid.UUID,
+    units: int,
+    ref: str,
+    meta: dict[str, Any],
+) -> tuple[int, int]:
+    """Settle with a fresh session and return (charged units, balance units).
+
+    The request's session is still open while the SSE response streams and a
+    client disconnect may cancel its scope, so settlement never reuses it.
+    """
+    try:
+        async with AsyncSessionLocal() as settle_db:
+            charged = 0
+            if units > 0:
+                charged = await settle_usage(settle_db, user_id, units, ref, meta)
+            balance = await get_balance(settle_db, user_id)
+        return charged, balance
+    except Exception:
+        # Losing a charge is a billing incident; losing the answer is not. The
+        # stream must never change because this background write failed.
+        logger.error(
+            "Failed to settle credits for run %s (%s units)",
+            ref,
+            units,
+            exc_info=True,
+        )
+        raise
+
+
+def _retrieve_settle_result(task: asyncio.Task) -> None:
+    _background_settles.discard(task)
+    if not task.cancelled():
+        # Retrieve the exception so a cancelled waiter never leaves an
+        # "exception was never retrieved" warning in the log.
+        task.exception()
+
+
+async def _settle_shielded(
+    *,
+    user_id: uuid.UUID,
+    units: int,
+    ref: str,
+    meta: dict[str, Any],
+) -> tuple[int, int]:
+    task = asyncio.create_task(
+        _settle_in_new_session(user_id=user_id, units=units, ref=ref, meta=meta)
+    )
+    _background_settles.add(task)
+    task.add_done_callback(_retrieve_settle_result)
+    # shield() protects the task from cancellation of this waiter. A client
+    # disconnect therefore cannot abort the database write it started.
+    return await asyncio.shield(task)
+
+
+def _usage_payload(charged_units: int, balance_units: int) -> dict[str, str]:
+    return {
+        "credits_charged": credits_as_text(charged_units),
+        "balance": credits_as_text(balance_units),
+    }
 
 
 @router.post(
@@ -85,6 +156,7 @@ async def chat_stream(
     await session_lock.acquire()
 
     lock_transferred_to_stream = False
+    run_slot_acquired = False
 
     try:
         if not payload.messages or not payload.messages[-1].content.strip():
@@ -142,7 +214,11 @@ async def chat_stream(
             None,
         )
 
-        run_context = AgentContext(db_session=db_session, user_id=current_user.id)
+        run_context = AgentContext(
+            db_session=db_session,
+            user_id=current_user.id,
+            meter=UsageMeter(),
+        )
 
         existing_user = await _find_turn_message(
             db_session,
@@ -330,6 +406,36 @@ async def chat_stream(
                 ]
             }
 
+        # A replay makes no model calls and is allowed even at zero balance.
+        # Anything that will run the graph needs enough credit to start and a
+        # free per-user run slot before streaming begins.
+        if replay_answer is None:
+            await ensure_account(db_session, current_user.id)
+            balance = await get_balance(db_session, current_user.id)
+
+            if balance < settings.MIN_CREDIT_UNITS_TO_START:
+                return JSONResponse(
+                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                    content={
+                        "detail": "Insufficient credits",
+                        "balance": credits_as_text(balance),
+                        "balance_units": balance,
+                    },
+                )
+
+            if not run_limiter.try_acquire(current_user.id):
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    content={
+                        "detail": (
+                            "Too many chat runs are already active for this account. "
+                            "Wait for one to finish and try again."
+                        )
+                    },
+                )
+
+            run_slot_acquired = True
+
         # All pre-stream reads and writes are done. End the transaction now so
         # the request's pooled PostgreSQL connection is not held for the whole
         # SSE response (which can last minutes). Tools check the session out
@@ -342,6 +448,40 @@ async def chat_stream(
                 list(checkpoint_sources) if resume_existing_run else []
             )
             output_filter = ToolOutputStreamFilter()
+            meter = run_context.meter
+            run_id = uuid.uuid4()
+            settlement: tuple[int, int] | None = None
+            settle_done = False
+
+            async def settle_once() -> tuple[int, int] | None:
+                """Settle this run once, on success or on any failure path."""
+                nonlocal settlement, settle_done
+                if settle_done:
+                    return settlement
+                settle_done = True
+
+                if meter is not None:
+                    # If a model call was in flight when the stream ended, its
+                    # tokens are unknown; charge the documented estimate.
+                    meter.finalize_interrupted(settings.LLM)
+
+                units = 0
+                if replay_answer is None and meter is not None:
+                    units = meter.total_units
+
+                try:
+                    settlement = await _settle_shielded(
+                        user_id=current_user.id,
+                        units=units,
+                        ref=f"{session_uuid}:{payload.turn_id}:{run_id}",
+                        meta={"usage": meter.breakdown()} if meter is not None else {},
+                    )
+                except Exception:
+                    # Already logged at ERROR with the run id and units by the
+                    # settlement task. Never turn a billing failure into a
+                    # changed stream result.
+                    settlement = None
+                return settlement
 
             try:
                 if replay_answer is not None:
@@ -365,12 +505,14 @@ async def chat_stream(
                             }
                         )
 
-                    yield _sse(
-                        {
-                            "type": "done",
-                            "session_id": str(session_uuid),
-                        }
-                    )
+                    settled = await settle_once()
+                    done_event: dict[str, Any] = {
+                        "type": "done",
+                        "session_id": str(session_uuid),
+                    }
+                    if settled is not None:
+                        done_event["usage"] = _usage_payload(*settled)
+                    yield _sse(done_event)
                     yield "data: [DONE]\n\n"
                     return
 
@@ -470,11 +612,15 @@ async def chat_stream(
                         if text:
                             filtered = output_filter.feed(text)
                             if filtered:
+                                if meter is not None:
+                                    meter.add_streamed_text(filtered)
                                 current_parts.append(filtered)
                                 yield _sse({"type": "chunk", "content": filtered})
 
                     tail = output_filter.flush()
                     if tail:
+                        if meter is not None:
+                            meter.add_streamed_text(tail)
                         current_parts.append(tail)
                         yield _sse({"type": "chunk", "content": tail})
 
@@ -506,12 +652,14 @@ async def chat_stream(
                     session.updated_at = datetime.now(UTC)
                     await db_session.commit()
 
-                    yield _sse(
-                        {
-                            "type": "done",
-                            "session_id": str(session_uuid),
-                        }
-                    )
+                    settled = await settle_once()
+                    done_event = {
+                        "type": "done",
+                        "session_id": str(session_uuid),
+                    }
+                    if settled is not None:
+                        done_event["usage"] = _usage_payload(*settled)
+                    yield _sse(done_event)
                     yield "data: [DONE]\n\n"
 
                 finally:
@@ -554,7 +702,16 @@ async def chat_stream(
                 yield "data: [DONE]\n\n"
 
             finally:
-                session_lock.release()
+                try:
+                    # The outermost finally is the guarantee: success, empty
+                    # answer, GraphRecursionError, provider error and client
+                    # cancellation all settle here. On the success paths
+                    # settle_once() already ran, so this is a no-op.
+                    await settle_once()
+                finally:
+                    session_lock.release()
+                    if run_slot_acquired:
+                        run_limiter.release(current_user.id)
 
         response = StreamingResponse(
             sse_generator(),
@@ -572,6 +729,8 @@ async def chat_stream(
     finally:
         if not lock_transferred_to_stream:
             session_lock.release()
+            if run_slot_acquired:
+                run_limiter.release(current_user.id)
 
 
 @router.post(

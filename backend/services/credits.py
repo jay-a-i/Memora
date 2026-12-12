@@ -13,16 +13,27 @@ The unique ``(kind, ref)`` constraint is the final backstop.
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import settings
 from db import CreditAccount, CreditLedger
 
 # Kinds that add value. ``usage`` is written only by ``settle_usage``.
 GRANT_KINDS = frozenset({"grant", "purchase", "refund", "adjustment"})
+
+
+def credits_as_text(units: int) -> str:
+    """Format stored units as the user-facing credit amount, without floats."""
+    value = Decimal(units) / Decimal(settings.CREDIT_UNITS_PER_CREDIT)
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 async def ensure_account(db: AsyncSession, user_id: uuid.UUID) -> None:

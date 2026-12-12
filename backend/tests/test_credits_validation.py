@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from services.credits import grant, settle_usage
+from services.credits import credits_as_text, grant, settle_usage
 
 
 class NoDatabase:
@@ -34,3 +34,10 @@ async def test_settle_rejects_negative_units():
 
 async def test_a_zero_settle_returns_zero_without_touching_the_database():
     assert await settle_usage(NoDatabase(), uuid.uuid4(), 0, "free") == 0
+
+
+def test_units_are_formatted_as_credits_without_float_rounding():
+    assert credits_as_text(0) == "0"
+    assert credits_as_text(1) == "0.001"
+    assert credits_as_text(1500) == "1.5"
+    assert credits_as_text(1_000_000) == "1000"
