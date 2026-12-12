@@ -93,6 +93,38 @@ describe('streamChat SSE parsing', () => {
     ]);
   });
 
+  it('carries the additive usage payload on the done event', async () => {
+    const events: StreamEvent[] = [];
+    const body = streamOf([
+      'data: {"type":"chunk","content":"answer"}\n\n',
+      'data: {"type":"done","session_id":"session-1","usage":{"credits_charged":"0.005","balance":"999.995"}}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+
+    await run(body, (event) => events.push(event));
+
+    expect(events).toEqual([
+      { type: 'chunk', content: 'answer' },
+      {
+        type: 'done',
+        session_id: 'session-1',
+        usage: { credits_charged: '0.005', balance: '999.995' },
+      },
+    ]);
+  });
+
+  it('keeps the done event but drops a malformed usage payload', async () => {
+    const events: StreamEvent[] = [];
+    const body = streamOf([
+      'data: {"type":"done","session_id":"session-1","usage":{"credits_charged":0.005}}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+
+    await run(body, (event) => events.push(event));
+
+    expect(events).toEqual([{ type: 'done', session_id: 'session-1' }]);
+  });
+
   it('stops at the sentinel even if more frames follow', async () => {
     const events: StreamEvent[] = [];
     const body = streamOf([

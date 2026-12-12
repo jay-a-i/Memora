@@ -89,6 +89,11 @@ export class ApiError extends Error {
     return this.status === 404;
   }
 
+  /** 402 means the account is below the credit balance required to start. */
+  get isInsufficientCredits(): boolean {
+    return this.status === 402;
+  }
+
   /** 409 signals a reused turn or an unfinished earlier turn. */
   get isConflict(): boolean {
     return this.status === 409;
@@ -102,11 +107,13 @@ export class ApiError extends Error {
   /**
    * A request the backend rejected before it could claim a turn. These are
    * conclusive: the question can be returned to the composer for editing.
+   * 402 belongs here because the credit gate runs before the turn is claimed.
    */
   get isClientRejection(): boolean {
     return (
       this.status === 400 ||
       this.status === 401 ||
+      this.status === 402 ||
       this.status === 403 ||
       this.status === 404 ||
       this.status === 422
