@@ -7,6 +7,8 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.metering import UsageMeter
+
 
 @dataclass
 class AgentContext:
@@ -29,6 +31,9 @@ class AgentContext:
 
     db_session: AsyncSession | None = None
     user_id: UUID | None = None
+    # Records what this turn consumed. Like the session, it is request-scoped
+    # and must never be written to the checkpoint.
+    meter: UsageMeter | None = None
 
 
 class AgentState(TypedDict):

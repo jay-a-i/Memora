@@ -1,0 +1,136 @@
+"""Metering inside the agent nodes: usage capture, estimates and the cap."""
+
+from __future__ import annotations
+
+import uuid
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage, HumanMessage
+
+import agent._loop as loop
+from agent.state import AgentContext
+from core import settings
+from services.metering import UsageMeter
+
+
+class FakeRuntime:
+    def __init__(self, context: AgentContext) -> None:
+        self.context = context
+        self.stream_writer = lambda event: None
+
+
+class StubModel:
+    def __init__(self, response: AIMessage) -> None:
+        self.response = response
+        self.calls = 0
+
+    async def ainvoke(self, _messages, **_kwargs):
+        self.calls += 1
+        return self.response
+
+
+def _state(text: str = "hello") -> dict:
+    return {"messages": [HumanMessage(content=text)]}
+
+
+async def test_llm_node_records_provider_usage(monkeypatch):
+    response = AIMessage(
+        content="Hi there.",
+        usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    )
+    stub = StubModel(response)
+    monkeypatch.setattr(loop, "llm", stub)
+    meter = UsageMeter()
+
+    result = await loop.llm_node(
+        _state(), FakeRuntime(AgentContext(meter=meter))
+    )
+
+    assert result["messages"] == [response]
+    usage = meter.llm_calls[0]
+    assert (usage.input_tokens, usage.output_tokens, usage.estimated) == (10, 5, False)
+    # Tiny provider usage still costs at least one unit.
+    assert usage.units == 1
+
+
+async def test_llm_node_estimates_when_usage_is_missing(monkeypatch):
+    response = AIMessage(content="x" * 400)
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    meter = UsageMeter()
+
+    await loop.llm_node(_state(), FakeRuntime(AgentContext(meter=meter)))
+
+    usage = meter.llm_calls[0]
+    assert usage.estimated is True
+    assert usage.input_tokens > 0
+    assert usage.output_tokens > 0
+    assert usage.units >= 1
+
+
+async def test_llm_node_refuses_to_call_the_model_after_the_cap(monkeypatch):
+    stub = StubModel(AIMessage(content="should not be used"))
+    monkeypatch.setattr(loop, "llm", stub)
+    meter = UsageMeter()
+    meter.add_llm(
+        model=settings.LLM,
+        input_tokens=1,
+        output_tokens=1,
+        units=settings.MAX_TURN_CREDIT_UNITS,
+    )
+
+    result = await loop.llm_node(
+        _state(), FakeRuntime(AgentContext(meter=meter))
+    )
+
+    assert stub.calls == 0
+    assert "usage limit" in result["messages"][0].content
+    assert meter.total_units == settings.MAX_TURN_CREDIT_UNITS
+
+
+async def test_a_successful_web_search_adds_the_flat_charge():
+    meter = UsageMeter()
+    runtime = FakeRuntime(
+        AgentContext(user_id=uuid.uuid4(), meter=meter)
+    )
+
+    async def fake_search(**_kwargs):
+        return {"status": "empty", "tool": "web_search", "reason": "no_results", "message": "none"}
+
+    state = {
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "web_search", "args": {"query": "news"}, "id": "c1"}],
+            )
+        ]
+    }
+
+    with patch.object(loop, "TOOLS_MAP", {"web_search": fake_search}):
+        await loop.tool_executor(state, runtime)
+
+    assert [charge.name for charge in meter.flat_charges] == ["web_search"]
+    assert meter.total_units == settings.WEB_SEARCH_CREDIT_UNITS
+
+
+async def test_a_failed_web_search_is_not_charged():
+    meter = UsageMeter()
+    runtime = FakeRuntime(
+        AgentContext(user_id=uuid.uuid4(), meter=meter)
+    )
+
+    async def failing_search(**_kwargs):
+        return {"status": "error", "tool": "web_search", "message": "unavailable"}
+
+    state = {
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "web_search", "args": {"query": "news"}, "id": "c1"}],
+            )
+        ]
+    }
+
+    with patch.object(loop, "TOOLS_MAP", {"web_search": failing_search}):
+        await loop.tool_executor(state, runtime)
+
+    assert meter.flat_charges == []

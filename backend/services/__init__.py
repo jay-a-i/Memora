@@ -12,11 +12,13 @@ from .ingestion import (
     shutdown_cleanup_tasks,
     wait_for_cleanup_tasks,
 )
+from .metering import UsageMeter
 from .pricing import flat_cost_units, llm_cost_units
 
 __all__ = [
     "AuthTokenPurger",
     "IngestionLimiter",
+    "UsageMeter",
     "ProcessFile",
     "StaleIngestionRecovery",
     "_doc_to_md",
