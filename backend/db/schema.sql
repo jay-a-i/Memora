@@ -126,6 +126,53 @@ CREATE TABLE IF NOT EXISTS document_chunks (
 
 
 -- ============================================================
+-- credit_accounts
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS credit_accounts (
+    user_id     UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    balance     BIGINT NOT NULL DEFAULT 0,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT chk_credit_accounts_balance
+        CHECK (balance >= 0)
+);
+
+
+-- ============================================================
+-- credit_ledger
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS credit_ledger (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind           TEXT NOT NULL,
+    amount         BIGINT NOT NULL,
+    balance_after  BIGINT NOT NULL,
+    ref            TEXT NOT NULL,
+    meta           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT uq_credit_ledger_kind_ref
+        UNIQUE (kind, ref),
+
+    CONSTRAINT chk_credit_ledger_kind
+        CHECK (kind IN ('grant', 'purchase', 'usage', 'refund', 'adjustment')),
+
+    CONSTRAINT chk_credit_ledger_amount_sign
+        CHECK ((kind = 'usage' AND amount <= 0)
+               OR (kind IN ('grant', 'purchase', 'refund') AND amount >= 0)
+               OR kind = 'adjustment')
+);
+
+
+-- Every user has an account; existing users are backfilled at install time.
+INSERT INTO credit_accounts (user_id, balance)
+SELECT id, 0 FROM users
+ON CONFLICT (user_id) DO NOTHING;
+
+
+-- ============================================================
 -- Indexes
 -- ============================================================
 
@@ -181,3 +228,8 @@ CREATE INDEX IF NOT EXISTS idx_chunks_embedding
 CREATE INDEX IF NOT EXISTS idx_chunks_fts
     ON document_chunks
     USING gin (fts_content);
+
+
+-- Credit ledger (newest first per user)
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_user_id_desc
+    ON credit_ledger(user_id, id DESC);
