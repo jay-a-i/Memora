@@ -252,6 +252,7 @@ async def chat_stream(
         resume_existing_run = False
         replay_answer: str | None = None
         replay_sources: list[dict] = []
+        claim_new_turn = False
 
         if existing_user is not None:
             # Reusing a turn ID with different content is invalid.
@@ -384,18 +385,9 @@ async def chat_stream(
                     ),
                 )
 
-            is_new_turn = await _claim_user_turn(
-                db_session,
-                session_uuid,
-                payload.turn_id,
-                user_msg,
-            )
-
-            if not is_new_turn:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This turn has already been submitted.",
-                )
+            # Claiming is deferred until the credit gate below has passed, so
+            # a 402/429 rejection never leaves an unfinished turn behind.
+            claim_new_turn = True
 
             graph_input = {
                 "messages": [
@@ -435,6 +427,23 @@ async def chat_stream(
                 )
 
             run_slot_acquired = True
+
+            # Claim last: a 402 or 429 rejection above must not leave an
+            # unfinished turn behind. A 409 here releases the slot in the
+            # endpoint's outer finally.
+            if claim_new_turn:
+                is_new_turn = await _claim_user_turn(
+                    db_session,
+                    session_uuid,
+                    payload.turn_id,
+                    user_msg,
+                )
+
+                if not is_new_turn:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="This turn has already been submitted.",
+                    )
 
         # All pre-stream reads and writes are done. End the transaction now so
         # the request's pooled PostgreSQL connection is not held for the whole

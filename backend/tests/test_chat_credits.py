@@ -154,6 +154,12 @@ async def test_low_balance_returns_402_before_the_graph_starts(monkeypatch):
     assert graph.started.is_set() is False
     assert recorder.calls == []
     assert run_limiter.active_for(user.id) == 0
+    # The gate runs before the turn is claimed, so the question stays
+    # submittable after the user tops up instead of becoming an unfinished run.
+    assert not any(
+        "insert into chat_messages" in str(statement).lower()
+        for statement in db.statements
+    )
 
 
 async def test_the_per_user_concurrency_limit_returns_429(monkeypatch):
@@ -177,6 +183,12 @@ async def test_the_per_user_concurrency_limit_returns_429(monkeypatch):
 
     assert response.status_code == 429
     assert graph.started.is_set() is False
+    # The limiter rejects before the turn is claimed, so nothing is left
+    # unfinished and the question can be retried after a slot frees up.
+    assert not any(
+        "insert into chat_messages" in str(statement).lower()
+        for statement in db.statements
+    )
 
 
 async def test_a_normal_turn_sums_calls_and_reports_usage(monkeypatch):
