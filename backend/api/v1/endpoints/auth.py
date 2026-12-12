@@ -40,7 +40,7 @@ from schemas import (
     VerificationResponse,
     VerifyEmailRequest,
 )
-from services import send_email
+from services import grant, send_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -335,12 +335,30 @@ async def verify_email(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid verification token."
         )
 
-    if user.email_verified_at is None:
+    was_unverified = user.email_verified_at is None
+    if was_unverified:
         user.email_verified_at = datetime.now(UTC)
 
     # Commit unconditionally: consume_auth_token marked the token used, and
     # that state must persist even when the account was already verified.
     await db.commit()
+
+    # The trial grant is opt-in (default 0). Only the transition from
+    # unverified to verified grants, and the ref makes it idempotent even if
+    # this request is retried. Verification must stand if billing fails.
+    if was_unverified and settings.SIGNUP_GRANT_UNITS > 0:
+        try:
+            await grant(
+                db,
+                user.id,
+                settings.SIGNUP_GRANT_UNITS,
+                "grant",
+                f"signup:{user.id}",
+                {"reason": "signup"},
+            )
+        except Exception:
+            logger.exception("Failed to grant signup credits to user %s", user.id)
+            await db.rollback()
 
     return VerificationResponse(message="Email verified")
 

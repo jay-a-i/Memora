@@ -140,6 +140,28 @@ async def get_verified_user(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+async def get_current_admin(user: User = Depends(get_current_user)) -> User:
+    """Require the admin role for operator-only endpoints."""
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+    return user
+
+
+async def enforce_billing_rate_limit(
+    user: User = Depends(get_current_user),
+) -> User:
+    """Apply the shared per-account limiter to billing reads.
+
+    Reads stay available to unverified accounts (like history and listings);
+    only spend-bearing actions require a confirmed email.
+    """
+    await check_user_rate_limit(user.id, "60/minute", "billing")
+    return user
+
+
 async def enforce_chat_rate_limit(
     user: User = Depends(get_verified_user),
 ) -> User:

@@ -12,6 +12,7 @@ import os
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -19,6 +20,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from api.v1.endpoints.admin import grant_credits
+from api.v1.endpoints.billing import get_billing_balance, get_billing_ledger
+from db import User
+from schemas import AdminCreditGrantRequest
 from services.credits import ensure_account, get_balance, grant, settle_usage
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -228,3 +233,89 @@ async def test_the_ledger_sum_matches_the_balance_after_a_mixed_sequence(db_sess
     balance = await get_balance(db_session, user_id)
     assert balance == 2000 + 500 - 120 - 900 + 100
     assert await ledger_sum(db_session, user_id) == balance
+
+
+async def test_admin_grant_endpoint_is_idempotent_on_the_key(db_session):
+    user_id = await create_user(db_session)
+    admin = User(
+        id=uuid.uuid4(),
+        username="admin",
+        email="admin@example.com",
+        hashed_password="hashed",
+        role="admin",
+    )
+    first = await grant_credits(
+        AdminCreditGrantRequest(
+            user_id=user_id,
+            units=500,
+            reason="goodwill",
+            idempotency_key="admin-key-1",
+        ),
+        admin=admin,
+        db=db_session,
+    )
+    retry = await grant_credits(
+        AdminCreditGrantRequest(
+            user_id=user_id,
+            units=900,
+            reason="retry with a larger amount",
+            idempotency_key="admin-key-1",
+        ),
+        admin=admin,
+        db=db_session,
+    )
+
+    assert (first.granted_units, retry.granted_units) == (500, 500)
+    assert await get_balance(db_session, user_id) == 500
+    rows = await db_session.execute(
+        text(
+            "SELECT count(*) FROM credit_ledger "
+            "WHERE user_id = :user_id AND kind = 'adjustment'"
+        ),
+        {"user_id": user_id},
+    )
+    assert rows.scalar_one() == 1
+
+
+async def test_billing_endpoints_report_the_balance_and_page_the_ledger(db_session):
+    user_id = await create_user(db_session)
+    await grant(db_session, user_id, 1000, "grant", "signup:ledger")
+    await settle_usage(
+        db_session,
+        user_id,
+        200,
+        "turn-1",
+        {
+            "usage": {
+                "total_units": 200,
+                "llm": [
+                    {
+                        "model": "test/llm",
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                        "units": 200,
+                        "estimated": False,
+                    }
+                ],
+                "flat": [],
+            }
+        },
+    )
+    user = SimpleNamespace(id=user_id)
+
+    balance = await get_billing_balance(user=user, db=db_session)
+    assert (balance.balance_units, balance.balance_credits) == (800, "0.8")
+
+    first = await get_billing_ledger(limit=1, before_id=None, user=user, db=db_session)
+    assert len(first.entries) == 1
+    assert first.entries[0].kind == "usage"
+    assert first.entries[0].amount_units == -200
+    assert first.entries[0].summary == "1 model call"
+    assert first.next_before_id == first.entries[0].id
+
+    second = await get_billing_ledger(
+        limit=1, before_id=first.next_before_id, user=user, db=db_session
+    )
+    assert [entry.kind for entry in second.entries] == ["grant"]
+    assert second.entries[0].summary == "Grant"
+    assert second.next_before_id is None

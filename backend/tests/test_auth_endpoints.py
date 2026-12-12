@@ -428,6 +428,107 @@ async def test_verify_email_persists_used_token_even_when_already_verified():
     assert db.commits == 1
 
 
+def _verification_token(user: User, raw: str = "verify-me") -> AuthToken:
+    return AuthToken(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        purpose=AuthTokenPurpose.EMAIL_VERIFICATION.value,
+        token_hash=__import__("hashlib").sha256(raw.encode()).hexdigest(),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+
+
+async def test_verifying_an_email_grants_the_configured_trial(monkeypatch):
+    user = make_user()
+    db = EndpointDB(user)
+    db.tokens.append(_verification_token(user))
+    monkeypatch.setattr(auth_endpoints.settings, "SIGNUP_GRANT_UNITS", 500)
+    calls: list[tuple] = []
+
+    async def fake_grant(db_arg, user_id, units, kind, ref, meta=None):
+        calls.append((db_arg, user_id, units, kind, ref, meta))
+
+    monkeypatch.setattr(auth_endpoints, "grant", fake_grant)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/verify-email",
+            json={"token": "verify-me"},
+        )
+
+    assert response.status_code == 200
+    assert calls == [
+        (db, user.id, 500, "grant", f"signup:{user.id}", {"reason": "signup"})
+    ]
+
+
+async def test_an_already_verified_account_gets_no_second_trial(monkeypatch):
+    user = make_user(email_verified_at=datetime.now(UTC))
+    db = EndpointDB(user)
+    db.tokens.append(_verification_token(user))
+    monkeypatch.setattr(auth_endpoints.settings, "SIGNUP_GRANT_UNITS", 500)
+    calls: list[tuple] = []
+
+    async def fake_grant(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(auth_endpoints, "grant", fake_grant)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/verify-email",
+            json={"token": "verify-me"},
+        )
+
+    assert response.status_code == 200
+    assert calls == []
+
+
+async def test_a_zero_trial_setting_grants_nothing(monkeypatch):
+    user = make_user()
+    db = EndpointDB(user)
+    db.tokens.append(_verification_token(user))
+    monkeypatch.setattr(auth_endpoints.settings, "SIGNUP_GRANT_UNITS", 0)
+    calls: list[tuple] = []
+
+    async def fake_grant(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(auth_endpoints, "grant", fake_grant)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/verify-email",
+            json={"token": "verify-me"},
+        )
+
+    assert response.status_code == 200
+    assert calls == []
+
+
+async def test_a_failed_trial_grant_does_not_undo_verification(monkeypatch):
+    user = make_user()
+    db = EndpointDB(user)
+    db.tokens.append(_verification_token(user))
+    monkeypatch.setattr(auth_endpoints.settings, "SIGNUP_GRANT_UNITS", 500)
+
+    async def failing_grant(*args, **kwargs):
+        raise RuntimeError("billing unavailable")
+
+    monkeypatch.setattr(auth_endpoints, "grant", failing_grant)
+
+    async with client_for(db) as client:
+        response = await client.post(
+            "/auth/verify-email",
+            json={"token": "verify-me"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Email verified"
+    assert user.email_verified_at is not None
+    assert db.rollbacks == 1
+
+
 async def test_verify_email_rejects_invalid_token():
     user = make_user()
     db = EndpointDB(user)
