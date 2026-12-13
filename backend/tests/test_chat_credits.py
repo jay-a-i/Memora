@@ -269,13 +269,26 @@ async def test_a_replay_is_allowed_at_zero_balance_and_writes_no_charge(monkeypa
     assert done["usage"] == {"credits_charged": "0", "balance": "0"}
 
 
-async def test_a_client_disconnect_still_settles(monkeypatch):
+async def test_a_client_disconnect_after_text_bills_the_estimate(monkeypatch):
     user = make_user(email_verified_at=datetime.now(UTC))
     db, session = _start(user)
     recorder = SettlementRecorder(db)
     monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+    captured = {}
+
+    def begin_call(context) -> None:
+        captured["context"] = context
+        context.meter.begin_call(1000)
+
     graph = StubGraph(
-        [("messages", AIMessage(content="late"))], delay=10, on_start=_charge
+        [
+            ("messages", AIMessage(content="late")),
+            # Keeps the graph silent after the first chunk, so the test can
+            # disconnect while the stream is still open.
+            ("messages", AIMessage(content="more")),
+        ],
+        delay=1,
+        on_start=begin_call,
     )
 
     response = await chat_endpoints.chat_stream(
@@ -290,14 +303,65 @@ async def test_a_client_disconnect_still_settles(monkeypatch):
             pass
 
     task = asyncio.create_task(consume())
-    await asyncio.wait_for(graph.started.wait(), timeout=2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        await asyncio.wait_for(graph.started.wait(), timeout=2)
+
+        async def wait_for_streamed_text() -> None:
+            while captured["context"].meter.streamed_chars == 0:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_streamed_text(), timeout=3)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     await asyncio.wait_for(recorder.finished.wait(), timeout=2)
     assert len(recorder.calls) == 1
-    assert recorder.calls[0]["units"] >= 2
+    # 1000 prompt tokens at $1/M plus 1 streamed output token at $2/M.
+    assert recorder.calls[0]["units"] == 1_002
+    assert recorder.calls[0]["meta"]["usage"]["llm"][0]["estimated"] is True
+    assert db.rollbacks >= 1
+    assert run_limiter.active_for(user.id) == 0
+
+
+async def test_a_client_disconnect_before_text_bills_nothing(monkeypatch):
+    user = make_user(email_verified_at=datetime.now(UTC))
+    db, session = _start(user)
+    recorder = SettlementRecorder(db)
+    monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+
+    def begin_call(context) -> None:
+        context.meter.begin_call(3000)
+
+    # The event is delayed so the test disconnects before any text arrives.
+    graph = StubGraph(
+        [("messages", AIMessage(content="late"))], delay=10, on_start=begin_call
+    )
+
+    response = await chat_endpoints.chat_stream(
+        payload=_payload(session, str(uuid.uuid4())),
+        request=_request(graph),
+        current_user=user,
+        db_session=db,
+    )
+
+    async def consume() -> None:
+        async for _frame in response.body_iterator:
+            pass
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(graph.started.wait(), timeout=2)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    await asyncio.wait_for(recorder.finished.wait(), timeout=2)
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["units"] == 0
+    assert recorder.calls[0]["meta"]["usage"]["llm"] == []
     assert db.rollbacks >= 1
     assert run_limiter.active_for(user.id) == 0
 
@@ -307,10 +371,15 @@ async def test_an_error_mid_run_still_settles(monkeypatch):
     db, session = _start(user)
     recorder = SettlementRecorder(db)
     monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+
+    def first_call_then_fail(context) -> None:
+        _charge(context, 2)
+        context.meter.begin_call(3000)
+
     graph = StubGraph(
-        [("messages", AIMessage(content="partial"))],
+        [],
         error=RuntimeError("provider failed"),
-        on_start=_charge,
+        on_start=first_call_then_fail,
     )
 
     response = await chat_endpoints.chat_stream(
@@ -324,5 +393,35 @@ async def test_an_error_mid_run_still_settles(monkeypatch):
 
     assert any(event["type"] == "error" for event in events)
     assert len(recorder.calls) == 1
-    assert recorder.calls[0]["units"] >= 2
+    # Only the completed first call is billed; the failed second call is free.
+    assert recorder.calls[0]["units"] == 2
+    assert len(recorder.calls[0]["meta"]["usage"]["llm"]) == 1
+    assert run_limiter.active_for(user.id) == 0
+
+
+async def test_a_provider_error_before_any_text_settles_zero(monkeypatch):
+    user = make_user(email_verified_at=datetime.now(UTC))
+    db, session = _start(user)
+    recorder = SettlementRecorder(db)
+    monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+
+    def fail_first_call(context) -> None:
+        context.meter.begin_call(3000)
+        raise RuntimeError("provider failed")
+
+    graph = StubGraph([], on_start=fail_first_call)
+
+    response = await chat_endpoints.chat_stream(
+        payload=_payload(session, str(uuid.uuid4())),
+        request=_request(graph),
+        current_user=user,
+        db_session=db,
+    )
+    frames = await _consume(response)
+    events = _events(frames)
+
+    assert any(event["type"] == "error" for event in events)
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["units"] == 0
+    assert recorder.calls[0]["meta"]["usage"]["llm"] == []
     assert run_limiter.active_for(user.id) == 0

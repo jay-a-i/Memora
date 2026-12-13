@@ -54,6 +54,18 @@ class UsageMeter:
     def add_streamed_text(self, text: str) -> None:
         self.streamed_chars += len(text)
 
+    def abort_call(self) -> None:
+        """Drop the in-flight call without billing it.
+
+        Used when ``ainvoke`` raises before returning a response. The provider
+        may still charge for whatever it processed, but we cannot know its
+        token counts, and the user received no answer. Not billing is the
+        documented policy for a failed call.
+        """
+        self.prompt_tokens = 0
+        self.streamed_chars = 0
+        self.active = False
+
     def add_llm(
         self,
         *,
@@ -82,10 +94,16 @@ class UsageMeter:
 
         Used when the stream ended before the model returned usage metadata:
         the approximate prompt size plus the text already streamed (four
-        characters per token) is charged and marked ``estimated``. Idempotent
-        because it clears ``active``.
+        characters per token) is charged and marked ``estimated``. A
+        cancellation before any text is free: an unstarted stream usually
+        means the provider did not bill it either, and the user got no output.
+        Idempotent because it clears ``active``.
         """
         if not self.active:
+            return 0
+
+        if self.streamed_chars == 0:
+            self.abort_call()
             return 0
 
         output_tokens = self.streamed_chars // 4

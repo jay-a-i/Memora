@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from unittest.mock import patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 import agent._loop as loop
@@ -29,6 +30,16 @@ class StubModel:
         return self.response
 
 
+class FailingModel:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error or RuntimeError("provider failed")
+        self.calls = 0
+
+    async def ainvoke(self, _messages, **_kwargs):
+        self.calls += 1
+        raise self.error
+
+
 def _state(text: str = "hello") -> dict:
     return {"messages": [HumanMessage(content=text)]}
 
@@ -51,6 +62,40 @@ async def test_llm_node_records_provider_usage(monkeypatch):
     assert (usage.input_tokens, usage.output_tokens, usage.estimated) == (10, 5, False)
     # (10 * $1 + 5 * $2) / 1M * 1M units/USD = 20 units.
     assert usage.units == 20
+
+
+async def test_llm_node_does_not_bill_a_call_that_raised(monkeypatch):
+    failing = FailingModel()
+    monkeypatch.setattr(loop, "llm", failing)
+    meter = UsageMeter()
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await loop.llm_node(_state(), FakeRuntime(AgentContext(meter=meter)))
+
+    assert failing.calls == 1
+    assert meter.llm_calls == []
+    assert meter.total_units == 0
+    assert meter.active is False
+
+
+async def test_a_later_failure_bills_only_the_completed_call(monkeypatch):
+    response = AIMessage(
+        content="First answer.",
+        usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    )
+    meter = UsageMeter()
+    runtime = FakeRuntime(AgentContext(meter=meter))
+
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    await loop.llm_node(_state(), runtime)
+
+    monkeypatch.setattr(loop, "llm", FailingModel())
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await loop.llm_node(_state("second"), runtime)
+
+    assert len(meter.llm_calls) == 1
+    assert meter.total_units == 20
+    assert meter.active is False
 
 
 async def test_llm_node_estimates_when_usage_is_missing(monkeypatch):

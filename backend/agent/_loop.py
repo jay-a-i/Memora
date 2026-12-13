@@ -220,7 +220,15 @@ async def llm_node(state: AgentState, runtime: Runtime):
     if meter is not None:
         meter.begin_call(prompt_tokens)
 
-    response = await llm.ainvoke(_messages)
+    try:
+        response = await llm.ainvoke(_messages)
+    except Exception:
+        # The provider returned no response, so there is no usage metadata to
+        # bill and the user received nothing. Do not let the settle path turn
+        # the still-active call into an estimate.
+        if meter is not None:
+            meter.abort_call()
+        raise
 
     if meter is not None:
         _record_llm_usage(meter, response, _messages)

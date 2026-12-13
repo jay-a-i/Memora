@@ -49,6 +49,31 @@ def test_finalizing_twice_does_not_charge_twice():
     assert meter.total_units == 1_200
 
 
+def test_a_cancellation_before_any_text_is_free():
+    meter = UsageMeter()
+    meter.begin_call(3000)
+
+    assert meter.finalize_interrupted("test/llm") == 0
+    assert meter.total_units == 0
+    assert meter.llm_calls == []
+    assert meter.active is False
+    # Idempotent even after the zero-text branch cleared the call.
+    assert meter.finalize_interrupted("test/llm") == 0
+
+
+def test_aborting_a_call_drops_it_without_billing():
+    meter = UsageMeter()
+    meter.begin_call(3000)
+    meter.add_streamed_text("partial")
+
+    meter.abort_call()
+
+    assert meter.active is False
+    assert meter.total_units == 0
+    assert meter.llm_calls == []
+    assert meter.finalize_interrupted("test/llm") == 0
+
+
 def test_a_completed_call_is_not_estimated():
     meter = UsageMeter()
     meter.begin_call(1000)
