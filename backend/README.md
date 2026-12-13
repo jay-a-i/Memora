@@ -241,6 +241,24 @@ one turn = one call × GRAPH_RECURSION_LIMIT
 | `MAX_CONCURRENT_RUNS_PER_USER` | `2` | In-process per-user cap on simultaneous runs; above it the API returns `429`. |
 | `SIGNUP_GRANT_UNITS` | `0` | Opt-in trial grant applied on email verification. `0` disables it. |
 
+### Setting prices
+
+Prices are configuration, not database rows. Change them in `app.env` and restart; the ledger already written is never recalculated.
+
+1. **`MODEL_PRICES`** — open the model's page under <https://openrouter.ai/models>, read the current input and output price in USD per million tokens, and enter them for every model the app may call as decimal strings. Decimal strings avoid binary-float rounding. The configured `LLM` must have an entry or Settings fails at startup, so an unknown model can never silently bill zero. Re-check the prices whenever `LLM` changes; an entry for the old model does not price the new one. A fake example only — replace it with the real page values and do not copy these numbers:
+
+   ```text
+   MODEL_PRICES = {"example/fake-model": {"input_per_mtok_usd": "1.23", "output_per_mtok_usd": "4.56"}}
+   ```
+2. **`CREDIT_UNITS_PER_USD`** — units per dollar of provider spend. The default `1000000` makes one unit $0.000001. This value defines the unit scale: changing it changes the meaning of every stored balance and ledger amount, so it needs a migration and backfill, not just a restart.
+3. **`MARKUP`** — Decimal multiplier on token cost. Keep it at or above `1`; a lower value sells below provider cost and logs a startup warning. The flat web-search charge is not multiplied by `MARKUP`.
+4. **`WEB_SEARCH_CREDIT_UNITS`** — set from the real Tavily price per search. This is a flat charge, so a search costs the same regardless of the query length.
+5. **`MAX_TURN_CREDIT_UNITS`, `MIN_CREDIT_UNITS_TO_START`, `MAX_OUTPUT_TOKENS_PER_CALL`** — derive them from the dollar amounts you want at the configured scale. Startup logs the worst-case one-call and one-turn costs so a mismatch is visible before traffic arrives.
+
+After changing a price, query the provider's current rate rather than copying an old README value; the defaults in this repository are examples, not a price feed.
+
+**Repairing a failed signup grant.** Verification succeeds even when the opt-in trial grant fails, and the failure is logged at `ERROR` with the user id, the amount and the repair reference. Repair it with `POST /admin/credits/grant`, using the user id, the amount from the log and `idempotency_key` set to `signup:<user_id>`. The `(kind, ref)` ledger constraint makes the admin repair idempotent, so retrying it cannot grant twice. If you repair directly through `services.credits.grant` instead, use kind `grant` and the same ref `signup:<user_id>` so the key matches the original grant.
+
 ## Backend contract
 
 All public API details live in the frontend README (derived from Pydantic schemas). The backend enforces the contract described there.

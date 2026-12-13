@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -506,7 +507,7 @@ async def test_a_zero_trial_setting_grants_nothing(monkeypatch):
     assert calls == []
 
 
-async def test_a_failed_trial_grant_does_not_undo_verification(monkeypatch):
+async def test_a_failed_trial_grant_does_not_undo_verification(monkeypatch, caplog):
     user = make_user()
     db = EndpointDB(user)
     db.tokens.append(_verification_token(user))
@@ -517,16 +518,26 @@ async def test_a_failed_trial_grant_does_not_undo_verification(monkeypatch):
 
     monkeypatch.setattr(auth_endpoints, "grant", failing_grant)
 
-    async with client_for(db) as client:
-        response = await client.post(
-            "/auth/verify-email",
-            json={"token": "verify-me"},
-        )
+    with caplog.at_level(logging.ERROR, logger=auth_endpoints.__name__):
+        async with client_for(db) as client:
+            response = await client.post(
+                "/auth/verify-email",
+                json={"token": "verify-me"},
+            )
 
     assert response.status_code == 200
     assert response.json()["message"] == "Email verified"
     assert user.email_verified_at is not None
     assert db.rollbacks == 1
+    record = next(r for r in caplog.records if r.levelno == logging.ERROR)
+    message = record.getMessage()
+    assert str(user.id) in message
+    assert "500 signup credits" in message
+    assert "POST /admin/credits/grant" in message
+    assert "units=500" in message
+    assert f"idempotency_key='signup:{user.id}'" in message
+    assert "idempotent" in message
+    assert record.exc_info is not None
 
 
 async def test_verify_email_rejects_invalid_token():

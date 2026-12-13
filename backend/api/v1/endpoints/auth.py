@@ -357,7 +357,17 @@ async def verify_email(
                 {"reason": "signup"},
             )
         except Exception:
-            logger.exception("Failed to grant signup credits to user %s", user.id)
+            logger.error(
+                "Failed to grant %s signup credits to user %s; verification "
+                "stands. Repair with POST /admin/credits/grant using "
+                "units=%s and idempotency_key='signup:%s'; the (kind, ref) "
+                "ledger key makes a repeated repair idempotent.",
+                settings.SIGNUP_GRANT_UNITS,
+                user.id,
+                settings.SIGNUP_GRANT_UNITS,
+                user.id,
+                exc_info=True,
+            )
             await db.rollback()
 
     return VerificationResponse(message="Email verified")
