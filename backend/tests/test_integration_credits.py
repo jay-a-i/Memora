@@ -279,21 +279,21 @@ async def test_admin_grant_endpoint_is_idempotent_on_the_key(db_session):
 
 async def test_billing_endpoints_report_the_balance_and_page_the_ledger(db_session):
     user_id = await create_user(db_session)
-    await grant(db_session, user_id, 1000, "grant", "signup:ledger")
+    await grant(db_session, user_id, 10_000, "grant", "signup:ledger")
     await settle_usage(
         db_session,
         user_id,
-        200,
+        2_000,
         "turn-1",
         {
             "usage": {
-                "total_units": 200,
+                "total_units": 2_000,
                 "llm": [
                     {
                         "model": "test/llm",
                         "input_tokens": 10,
                         "output_tokens": 5,
-                        "units": 200,
+                        "units": 2_000,
                         "estimated": False,
                     }
                 ],
@@ -304,12 +304,12 @@ async def test_billing_endpoints_report_the_balance_and_page_the_ledger(db_sessi
     user = SimpleNamespace(id=user_id)
 
     balance = await get_billing_balance(user=user, db=db_session)
-    assert (balance.balance_units, balance.balance_credits) == (800, "0.8")
+    assert (balance.balance_units, balance.balance_credits) == (8_000, "0.8")
 
     first = await get_billing_ledger(limit=1, before_id=None, user=user, db=db_session)
     assert len(first.entries) == 1
     assert first.entries[0].kind == "usage"
-    assert first.entries[0].amount_units == -200
+    assert first.entries[0].amount_units == -2_000
     assert first.entries[0].summary == "1 model call"
     assert first.next_before_id == first.entries[0].id
 

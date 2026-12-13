@@ -33,8 +33,8 @@ def _entry(
     *,
     entry_id: int,
     kind: str = "usage",
-    amount: int = -250,
-    balance_after: int = 750,
+    amount: int = -2_500,
+    balance_after: int = 7_500,
     meta: dict | None = None,
 ) -> CreditLedger:
     return CreditLedger(
@@ -51,11 +51,11 @@ def _entry(
 
 async def test_balance_is_returned_in_units_and_credits():
     user = make_user()
-    db = BillingDB(balance=1500)
+    db = BillingDB(balance=15_000)
 
     response = await billing_endpoints.get_billing_balance(user=user, db=db)
 
-    assert response.balance_units == 1500
+    assert response.balance_units == 15_000
     assert response.balance_credits == "1.5"
 
 
@@ -98,7 +98,7 @@ async def test_ledger_entry_exposes_credits_and_a_safe_usage_summary():
         entry_id=7,
         meta={
             "usage": {
-                "total_units": 1250,
+                "total_units": 2_500,
                 "llm": [
                     {"model": "test/llm", "input_tokens": 10, "output_tokens": 5, "units": 1},
                     {"model": "test/llm", "input_tokens": 20, "output_tokens": 5, "units": 1},
@@ -114,7 +114,7 @@ async def test_ledger_entry_exposes_credits_and_a_safe_usage_summary():
     )
 
     [response] = page.entries
-    assert response.amount_units == -250
+    assert response.amount_units == -2_500
     assert response.amount_credits == "-0.25"
     assert response.balance_after_credits == "0.75"
     assert response.summary == "2 model calls, 1 web search"

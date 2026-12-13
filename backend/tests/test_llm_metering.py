@@ -49,8 +49,8 @@ async def test_llm_node_records_provider_usage(monkeypatch):
     assert result["messages"] == [response]
     usage = meter.llm_calls[0]
     assert (usage.input_tokens, usage.output_tokens, usage.estimated) == (10, 5, False)
-    # Tiny provider usage still costs at least one unit.
-    assert usage.units == 1
+    # (10 * $1 + 5 * $2) / 1M * 1M units/USD = 20 units.
+    assert usage.units == 20
 
 
 async def test_llm_node_estimates_when_usage_is_missing(monkeypatch):

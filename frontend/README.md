@@ -264,7 +264,7 @@ Password reset flow is available via public `/forgot-password` and `/reset-passw
 
 **Rate limiting:** Redis outages produce a controlled 503 with a `Retry-After: 5` header; the limiter never fails open.
 
-**Credits:** The chat header shows the account balance as the backend's decimal credit string; the UI never parses it as a float. `useCredits` loads it with `GET /billing/balance` when the authenticated workspace mounts and the final `done` event of a turn updates it from `usage.balance`. A `402` from `POST /chat/stream` is shown as a "Not enough credits" notice, the question is returned to the composer, and the balance is refreshed. Because the backend checks credits before claiming the turn, the same question can be sent again after a top-up; a free replay of a completed turn succeeds even at zero balance.
+**Credits:** The chat header shows the account balance as the backend's decimal credit string; the UI never parses it as a float. At the default backend scale one stored unit is $0.000001 (`CREDIT_UNITS_PER_USD=1_000_000`), and one displayed credit is 10,000 units, or $0.01 at `MARKUP=1`. `useCredits` loads the balance with `GET /billing/balance` when the authenticated workspace mounts and the final `done` event of a turn updates it from `usage.balance`. A `402` from `POST /chat/stream` is shown as a "Not enough credits" notice, the question is returned to the composer, and the balance is refreshed. Because the backend checks credits before claiming the turn, the same question can be sent again after a top-up; a free replay of a completed turn succeeds even at zero balance.
 
 ## Recent changes
 

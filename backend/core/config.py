@@ -1,4 +1,5 @@
 import json
+import logging
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
@@ -8,6 +9,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # backend/core/config.py -> parents[0]=core, parents[1]=backend
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -90,22 +93,25 @@ class Settings(BaseSettings):
     # is CREDIT_UNITS_PER_CREDIT units. CREDIT_UNITS_PER_USD says how many
     # units one US dollar of provider spend is worth, and MARKUP scales the
     # raw provider cost before conversion.
-    CREDIT_UNITS_PER_USD: int = Field(default=1000, gt=0)
-    CREDIT_UNITS_PER_CREDIT: int = Field(default=1000, gt=0)
+    # One unit is $0.000001 of provider spend before markup.
+    CREDIT_UNITS_PER_USD: int = Field(default=1_000_000, gt=0)
+    # One user-facing credit is $0.01 of charged value at MARKUP=1.
+    CREDIT_UNITS_PER_CREDIT: int = Field(default=10_000, gt=0)
     MARKUP: Decimal = Field(default=Decimal("1.0"), gt=0)
     # USD per million tokens for every model the app may call, as decimal
     # strings. An unknown model must fail at startup instead of billing zero.
     MODEL_PRICES: dict[str, dict[str, str]]
-    # Flat charge for one successful Tavily web search. Embeddings used for
-    # chat retrieval and document ingestion are not billed in this task.
-    WEB_SEARCH_CREDIT_UNITS: int = Field(default=1000, ge=0)
+    # Flat charge for one successful Tavily web search: about $0.01 at
+    # MARKUP=1. Set this from the real Tavily price; it is not a token cost.
+    WEB_SEARCH_CREDIT_UNITS: int = Field(default=10_000, ge=0)
     # Before each model call the turn's recorded cost is checked against this
-    # cap. The final answer is returned without calling the model once it is
-    # reached; the last call can push the total slightly above the cap.
-    MAX_TURN_CREDIT_UNITS: int = Field(default=20000, ge=0)
-    # A chat run starts only with at least this many units; below it the API
-    # returns 402 before any streaming begins.
-    MIN_CREDIT_UNITS_TO_START: int = Field(default=100, ge=0)
+    # cap (about $0.25 at MARKUP=1). The final answer is returned without
+    # calling the model once it is reached; the last call can push the total
+    # above the cap by at most that one call's cost.
+    MAX_TURN_CREDIT_UNITS: int = Field(default=250_000, ge=0)
+    # A chat run starts only with at least this many units (about $0.02 at
+    # MARKUP=1); below it the API returns 402 before any streaming begins.
+    MIN_CREDIT_UNITS_TO_START: int = Field(default=20_000, ge=0)
     # In-process per-user cap on simultaneous chat runs. This is intentionally
     # not shared between processes; the backend is single-process by design.
     MAX_CONCURRENT_RUNS_PER_USER: int = Field(default=2, ge=1)
@@ -277,6 +283,17 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"CHUNK_OVERLAP ({self.CHUNK_OVERLAP}) must be less than "
                 f"CHUNK_SIZE ({self.CHUNK_SIZE})"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_below_cost_markup(self) -> "Settings":
+        """A markup below 1 sells usage for less than provider cost."""
+        if self.MARKUP < 1:
+            logger.warning(
+                "MARKUP=%s is below 1.0; LLM usage will be sold below "
+                "provider cost.",
+                self.MARKUP,
             )
         return self
 

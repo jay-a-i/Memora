@@ -213,19 +213,19 @@ The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chun
 
 ## Credits and billing
 
-Stored amounts are signed integer credit units (`BIGINT`), never floating point. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` entries are negative, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
+Stored amounts are signed integer credit units (`BIGINT`), never floating point. At the default scale one unit is $0.000001 of provider spend before markup (`CREDIT_UNITS_PER_USD=1_000_000`), and one user-facing credit is 10,000 units, or $0.01 of charged value at `MARKUP=1`. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` entries are negative, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
 
 `POST /chat/stream` charges per model call from the `usage_metadata` returned while streaming is enabled, plus a flat `WEB_SEARCH_CREDIT_UNITS` per successful Tavily search. Reasoning tokens are included in the reported output count, and embeddings are not charged. Before each model call the turn's recorded cost is checked against `MAX_TURN_CREDIT_UNITS`. A run that would start below `MIN_CREDIT_UNITS_TO_START` gets `402` with the current balance; an account already running `MAX_CONCURRENT_RUNS_PER_USER` turns gets `429`. Both gates run before the turn is claimed, so the question can be retried after a top-up or after a run finishes. Settlement happens exactly once per run, including client disconnects, in its own session; it clamps the balance at zero and writes no row when the charge is zero. The final `done` event carries additive `usage` with `credits_charged` and `balance` as decimal strings. Replaying a completed turn is free and emits no `usage`. Signup grants apply once on the unverified → verified transition and only when `SIGNUP_GRANT_UNITS > 0`; a grant failure is logged without failing verification.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `MODEL_PRICES` | required | JSON map of model id to `{"input_per_mtok_usd": "...", "output_per_mtok_usd": "..."}` decimal strings. The configured `LLM` must have an entry or startup fails. |
-| `CREDIT_UNITS_PER_USD` | `1000` | Credit units equivalent to one US dollar of provider spend before markup. |
-| `CREDIT_UNITS_PER_CREDIT` | `1000` | Credit units in one user-facing credit (display conversion only). |
-| `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. |
-| `WEB_SEARCH_CREDIT_UNITS` | `1000` | Flat charge for one successful Tavily search. |
-| `MAX_TURN_CREDIT_UNITS` | `20000` | Per-turn cap checked before each model call. |
-| `MIN_CREDIT_UNITS_TO_START` | `100` | Minimum balance required to start a non-replay run; below it the API returns `402`. |
+| `CREDIT_UNITS_PER_USD` | `1000000` | Credit units equivalent to one US dollar of provider spend before markup (one unit = $0.000001). |
+| `CREDIT_UNITS_PER_CREDIT` | `10000` | Credit units in one user-facing credit: $0.01 at `MARKUP=1` (display conversion only). |
+| `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. Values below `1` log a startup warning because usage is sold below provider cost. |
+| `WEB_SEARCH_CREDIT_UNITS` | `10000` | Flat charge for one successful Tavily search: about $0.01 at `MARKUP=1`. Set it from the real Tavily price. |
+| `MAX_TURN_CREDIT_UNITS` | `250000` | Per-turn cap checked before each model call: about $0.25 at `MARKUP=1`. |
+| `MIN_CREDIT_UNITS_TO_START` | `20000` | Minimum balance required to start a non-replay run: about $0.02 at `MARKUP=1`; below it the API returns `402`. |
 | `MAX_CONCURRENT_RUNS_PER_USER` | `2` | In-process per-user cap on simultaneous runs; above it the API returns `429`. |
 | `SIGNUP_GRANT_UNITS` | `0` | Opt-in trial grant applied on email verification. `0` disables it. |
 

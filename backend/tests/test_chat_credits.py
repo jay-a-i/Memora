@@ -220,7 +220,7 @@ async def test_a_normal_turn_sums_calls_and_reports_usage(monkeypatch):
     assert len(call["meta"]["usage"]["llm"]) == 2
 
     done = next(event for event in events if event["type"] == "done")
-    assert done["usage"] == {"credits_charged": "0.005", "balance": "999.995"}
+    assert done["usage"] == {"credits_charged": "0.0005", "balance": "99.9995"}
     assert run_limiter.active_for(user.id) == 0
 
 

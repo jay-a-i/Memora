@@ -54,7 +54,7 @@ async def test_grant_returns_the_new_balance(monkeypatch):
     monkeypatch.setattr(admin_endpoints, "grant", grant)
 
     async def fake_balance(_db, _user_id):
-        return 1500
+        return 15_000
 
     monkeypatch.setattr(admin_endpoints, "get_balance", fake_balance)
 
@@ -64,7 +64,7 @@ async def test_grant_returns_the_new_balance(monkeypatch):
 
     assert response.user_id == target.id
     assert response.granted_units == 500
-    assert response.balance_units == 1500
+    assert response.balance_units == 15_000
     assert response.balance_credits == "1.5"
     assert grant.calls == [
         (

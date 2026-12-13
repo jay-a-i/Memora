@@ -31,12 +31,12 @@ def test_an_interrupted_call_is_estimated_from_prompt_and_streamed_text():
     meter.begin_call(1000)
     meter.add_streamed_text("x" * 400)
 
-    # (1000 * $1 + 100 * $2) / 1M * 1000 units/USD = 1.2 -> 2 units.
-    assert meter.finalize_interrupted("test/llm") == 2
+    # (1000 * $1 + 100 * $2) / 1M * 1M units/USD = 1_200 units.
+    assert meter.finalize_interrupted("test/llm") == 1_200
     assert meter.llm_calls[0].estimated is True
     assert meter.llm_calls[0].input_tokens == 1000
     assert meter.llm_calls[0].output_tokens == 100
-    assert meter.total_units == 2
+    assert meter.total_units == 1_200
 
 
 def test_finalizing_twice_does_not_charge_twice():
@@ -44,9 +44,9 @@ def test_finalizing_twice_does_not_charge_twice():
     meter.begin_call(1000)
     meter.add_streamed_text("x" * 400)
 
-    assert meter.finalize_interrupted("test/llm") == 2
+    assert meter.finalize_interrupted("test/llm") == 1_200
     assert meter.finalize_interrupted("test/llm") == 0
-    assert meter.total_units == 2
+    assert meter.total_units == 1_200
 
 
 def test_a_completed_call_is_not_estimated():

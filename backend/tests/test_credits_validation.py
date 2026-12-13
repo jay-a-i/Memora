@@ -37,7 +37,11 @@ async def test_a_zero_settle_returns_zero_without_touching_the_database():
 
 
 def test_units_are_formatted_as_credits_without_float_rounding():
+    # One credit is 10_000 units: one cent at the default scale.
     assert credits_as_text(0) == "0"
-    assert credits_as_text(1) == "0.001"
-    assert credits_as_text(1500) == "1.5"
-    assert credits_as_text(1_000_000) == "1000"
+    assert credits_as_text(1) == "0.0001"
+    assert credits_as_text(1500) == "0.15"
+    assert credits_as_text(5000) == "0.5"
+    assert credits_as_text(12_345) == "1.2345"
+    assert credits_as_text(15_000) == "1.5"
+    assert credits_as_text(1_000_000) == "100"
