@@ -57,10 +57,10 @@ class UsageMeter:
     def abort_call(self) -> None:
         """Drop the in-flight call without billing it.
 
-        Used when ``ainvoke`` raises before returning a response. The provider
+        Used when ``ainvoke`` raises before any text was streamed. The provider
         may still charge for whatever it processed, but we cannot know its
         token counts, and the user received no answer. Not billing is the
-        documented policy for a failed call.
+        documented policy for a call that failed before producing output.
         """
         self.prompt_tokens = 0
         self.streamed_chars = 0
@@ -92,8 +92,9 @@ class UsageMeter:
     def finalize_interrupted(self, model: str) -> int:
         """Bill an estimate for an in-flight call and return the added units.
 
-        Used when the stream ended before the model returned usage metadata:
-        the approximate prompt size plus the text already streamed (four
+        Used when the stream ended before the model returned usage metadata,
+        either by client cancellation or a mid-stream provider error: the
+        approximate prompt size plus the text already streamed (four
         characters per token) is charged and marked ``estimated``. A
         cancellation before any text is free: an unstarted stream usually
         means the provider did not bill it either, and the user got no output.

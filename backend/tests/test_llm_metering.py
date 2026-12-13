@@ -12,6 +12,7 @@ import agent._loop as loop
 from agent.state import AgentContext
 from core import settings
 from services.metering import UsageMeter
+from services.pricing import llm_cost_units
 
 
 class FakeRuntime:
@@ -39,6 +40,20 @@ class FailingModel:
     async def ainvoke(self, _messages, **_kwargs):
         self.calls += 1
         raise self.error
+
+
+class FailingAfterTextModel:
+    """A provider that streams some text and then drops the request."""
+
+    def __init__(self, meter: UsageMeter, text: str = "x" * 400) -> None:
+        self.meter = meter
+        self.text = text
+        self.calls = 0
+
+    async def ainvoke(self, _messages, **_kwargs):
+        self.calls += 1
+        self.meter.add_streamed_text(self.text)
+        raise RuntimeError("provider failed mid-stream")
 
 
 def _state(text: str = "hello") -> dict:
@@ -77,6 +92,26 @@ async def test_llm_node_does_not_bill_a_call_that_raised(monkeypatch):
     assert meter.llm_calls == []
     assert meter.total_units == 0
     assert meter.active is False
+
+
+async def test_a_provider_failure_after_text_bills_the_estimate(monkeypatch):
+    meter = UsageMeter()
+    failing = FailingAfterTextModel(meter)
+    monkeypatch.setattr(loop, "llm", failing)
+
+    with pytest.raises(RuntimeError, match="provider failed mid-stream"):
+        await loop.llm_node(_state(), FakeRuntime(AgentContext(meter=meter)))
+
+    assert failing.calls == 1
+    assert len(meter.llm_calls) == 1
+    usage = meter.llm_calls[0]
+    assert usage.estimated is True
+    assert usage.input_tokens == meter.prompt_tokens
+    assert usage.input_tokens > 0
+    assert usage.output_tokens == 100
+    assert usage.units == llm_cost_units(settings.LLM, usage.input_tokens, 100)
+    assert meter.active is False
+    assert meter.finalize_interrupted(settings.LLM) == 0
 
 
 async def test_a_later_failure_bills_only_the_completed_call(monkeypatch):
@@ -136,6 +171,40 @@ async def test_a_normal_finish_gets_no_length_notice(monkeypatch):
     response = AIMessage(
         content="Complete answer.",
         response_metadata={"finish_reason": "stop"},
+    )
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    runtime = FakeRuntime(AgentContext(meter=UsageMeter()))
+
+    result = await loop.llm_node(_state(), runtime)
+
+    assert result["messages"][0].content == "Complete answer."
+    assert runtime.events == []
+
+
+async def test_langchain_concatenated_length_finish_gets_a_notice(monkeypatch):
+    # A real stream concatenates each chunk's finish reason, so the spike saw
+    # "stopstop". A length-limited stream can therefore report "lengthlength".
+    response = AIMessage(
+        content="A partial answer.",
+        response_metadata={"finish_reason": "lengthlength"},
+    )
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    runtime = FakeRuntime(AgentContext(meter=UsageMeter()))
+
+    result = await loop.llm_node(_state(), runtime)
+
+    content = result["messages"][0].content
+    assert content.startswith("A partial answer.")
+    assert loop.LENGTH_LIMIT_NOTICE in content
+    assert runtime.events == [
+        {"type": "notice", "message": loop.LENGTH_LIMIT_NOTICE}
+    ]
+
+
+async def test_langchain_concatenated_stop_finish_gets_no_notice(monkeypatch):
+    response = AIMessage(
+        content="Complete answer.",
+        response_metadata={"finish_reason": "stopstop"},
     )
     monkeypatch.setattr(loop, "llm", StubModel(response))
     runtime = FakeRuntime(AgentContext(meter=UsageMeter()))

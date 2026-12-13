@@ -228,11 +228,16 @@ async def llm_node(state: AgentState, runtime: Runtime):
     try:
         response = await llm.ainvoke(_messages)
     except Exception:
-        # The provider returned no response, so there is no usage metadata to
-        # bill and the user received nothing. Do not let the settle path turn
-        # the still-active call into an estimate.
         if meter is not None:
-            meter.abort_call()
+            if meter.streamed_chars > 0:
+                # The provider failed mid-stream: text reached the user, so
+                # settle the same prompt-plus-streamed-text estimate used for
+                # a client cancellation rather than making the call free.
+                meter.finalize_interrupted(settings.LLM)
+            else:
+                # No text was streamed and there is no usage metadata. The
+                # user received nothing, so do not charge for this call.
+                meter.abort_call()
         raise
 
     if meter is not None:
@@ -244,8 +249,13 @@ async def llm_node(state: AgentState, runtime: Runtime):
         finish_reason = (getattr(response, "response_metadata", None) or {}).get(
             "finish_reason"
         )
+        # LangChain concatenates per-chunk finish reasons, so a real stream can
+        # report "lengthlength" (and normally "stopstop") rather than one value.
+        length_limited = isinstance(finish_reason, str) and finish_reason.startswith(
+            "length"
+        )
 
-        if finish_reason == "length":
+        if length_limited:
             cleaned = (
                 f"{cleaned.rstrip()}{LENGTH_LIMIT_NOTICE}"
                 if cleaned
@@ -255,7 +265,7 @@ async def llm_node(state: AgentState, runtime: Runtime):
         if cleaned != text:
             response = response.model_copy(update={"content": cleaned})
 
-        if finish_reason == "length":
+        if length_limited:
             writer = getattr(runtime, "stream_writer", None)
             if writer is not None:
                 # The notice is generated after the streamed chunks. Send it
