@@ -38,7 +38,7 @@ from api.v1.utils import (
     get_session_lock,
     thread_id_for,
 )
-from core import log_and_client_message, settings
+from core import GRAPH_RECURSION_LIMIT, log_and_client_message, settings
 from db import AsyncSessionLocal, ChatSession, User, get_db
 from schemas import (
     ChatHistoryResponseSchema,
@@ -196,7 +196,10 @@ async def chat_stream(
                 detail="Please try again later",
             )
 
-        config = {"configurable": {"thread_id": thread_id_for(session_uuid)}, "recursion_limit": 30}
+        config = {
+            "configurable": {"thread_id": thread_id_for(session_uuid)},
+            "recursion_limit": GRAPH_RECURSION_LIMIT,
+        }
 
         snapshot = await graph.aget_state(config)
         checkpoint_messages = list(snapshot.values.get("messages", []))
@@ -601,6 +604,19 @@ async def chat_stream(
                                     item.get("sources"),
                                 )
                                 yield _sse({**item, "sources": merged})
+                                continue
+
+                            if event_type == "notice":
+                                # Generated after the model's streamed chunks
+                                # (for example, the output-length cut-off).
+                                # It is part of the final answer but not part
+                                # of the model's metered output.
+                                message = item.get("message")
+                                if isinstance(message, str) and message:
+                                    current_parts.append(message)
+                                    yield _sse(
+                                        {"type": "chunk", "content": message}
+                                    )
                                 continue
 
                             continue

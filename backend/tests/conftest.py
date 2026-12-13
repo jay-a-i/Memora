@@ -97,6 +97,7 @@ TEST_ENV = {
     "ALLOWED_EXTENSIONS": '[".pdf", ".txt", ".md", ".docx"]',
     "EXTRACT_IMAGES": "false",
     "MAX_CONTEXT_TOKENS": "12000",
+    "MAX_OUTPUT_TOKENS_PER_CALL": "2048",
     "TOOL_CHOICE": "auto",
     "PARALLEL_TOOL_CALL": "true",
     "WEB_SEARCH_MAX_QUERY_CHARS": "200",

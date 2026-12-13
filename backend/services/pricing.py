@@ -37,6 +37,23 @@ def llm_cost_units(model: str, input_tokens: int, output_tokens: int) -> int:
     return int(units.to_integral_value(rounding=ROUND_CEILING))
 
 
+def worst_case_call_units(model: str) -> int:
+    """Upper bound for one model call: full context in, full output cap out."""
+    return llm_cost_units(
+        model,
+        settings.MAX_CONTEXT_TOKENS,
+        settings.MAX_OUTPUT_TOKENS_PER_CALL,
+    )
+
+
+def worst_case_turn_units(model: str, recursion_limit: int) -> int:
+    """Upper bound for one graph run: every allowed step is a full call."""
+    if recursion_limit < 1:
+        raise ValueError("recursion_limit must be at least 1")
+
+    return worst_case_call_units(model) * recursion_limit
+
+
 def flat_cost_units(name: str) -> int:
     """Return the integer units charged for one non-token tool call."""
     if name == "web_search":

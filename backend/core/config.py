@@ -12,6 +12,10 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 logger = logging.getLogger(__name__)
 
+# LangGraph stops a run after this many super-steps. The chat endpoint and the
+# startup worst-case cost log must use the same value.
+GRAPH_RECURSION_LIMIT = 30
+
 
 class Settings(BaseSettings):
     """
@@ -178,6 +182,9 @@ class Settings(BaseSettings):
 
     # Agent
     MAX_CONTEXT_TOKENS: int = Field(gt=0)
+    # Hard cap on one model reply. The turn cap is checked only between
+    # calls, so this bounds how far one call can push a turn over it.
+    MAX_OUTPUT_TOKENS_PER_CALL: int = Field(default=2048, ge=64)
     TOOL_CHOICE: str
     PARALLEL_TOOL_CALL: bool
     # web_search sends model-authored queries to a third party. Queries longer

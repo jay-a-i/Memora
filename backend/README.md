@@ -210,12 +210,23 @@ The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chun
 
 - **No hidden reasoning controls are sent.** `agent/_loop.py` no longer passes `reasoning={"effort": "high", "summary": "auto"}` (or `reasoning_effort`). Those fields were introduced without a documented requirement and are not supported uniformly by OpenRouter models; they also change latency and token usage. `tests/test_llm_request.py` builds the actual chat request payload and asserts that neither key is present.
 - If reasoning controls are needed later, add an explicit, validated setting and document the supported models. Do not hard-code provider-specific fields in the graph module.
+- **One reply is capped by `MAX_OUTPUT_TOKENS_PER_CALL` (default `2048`, minimum `64`).** `ChatOpenAI` receives it as `max_tokens`; `langchain-openai` 1.8.6 serializes that as `max_completion_tokens`, which OpenRouter accepts. When the provider reports `finish_reason == "length"` on a final answer with no tool call, the stream appends `[Response cut off at the configured length limit.]` as a visible chunk. The stored assistant message ends with the same text, so replay matches the live turn. A length-limited tool call gets no notice; the graph handles the call normally.
 
 ## Credits and billing
 
 Stored amounts are signed integer credit units (`BIGINT`), never floating point. At the default scale one unit is $0.000001 of provider spend before markup (`CREDIT_UNITS_PER_USD=1_000_000`), and one user-facing credit is 10,000 units, or $0.01 of charged value at `MARKUP=1`. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` entries are negative, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
 
 `POST /chat/stream` charges per model call from the `usage_metadata` returned while streaming is enabled, plus a flat `WEB_SEARCH_CREDIT_UNITS` per successful Tavily search. Reasoning tokens are included in the reported output count, and embeddings are not charged. A call that raises before returning a response is aborted without a charge. If the stream is cancelled after text has been emitted, the turn settles an estimate from the prompt and streamed characters; a cancellation before any text is free because an unstarted stream usually means the provider did not bill it either. Before each model call the turn's recorded cost is checked against `MAX_TURN_CREDIT_UNITS`. A run that would start below `MIN_CREDIT_UNITS_TO_START` gets `402` with the current balance; an account already running `MAX_CONCURRENT_RUNS_PER_USER` turns gets `429`. Both gates run before the turn is claimed, so the question can be retried after a top-up or after a run finishes. Settlement happens exactly once per run, including client disconnects, in its own session; it clamps the balance at zero and writes no row when the charge is zero. The final `done` event carries additive `usage` with `credits_charged` and `balance` as decimal strings. Replaying a completed turn is free and emits no `usage`. Signup grants apply once on the unverified → verified transition and only when `SIGNUP_GRANT_UNITS > 0`; a grant failure is logged without failing verification.
+
+**Worst-case cost.** The turn cap is checked before a call, not during it, so a turn can end above `MAX_TURN_CREDIT_UNITS` by at most **one call**. A hard upper bound for one call is the full context window plus the full output cap, and one graph run can make at most `GRAPH_RECURSION_LIMIT` (30) model calls:
+
+```text
+one call = MAX_CONTEXT_TOKENS × input_per_mtok_usd
+         + MAX_OUTPUT_TOKENS_PER_CALL × output_per_mtok_usd   (× MARKUP)
+one turn = one call × GRAPH_RECURSION_LIMIT
+```
+
+`services/pricing.py` implements `worst_case_call_units()` and `worst_case_turn_units()`. Startup logs both bounds at INFO with their dollar equivalents; the values are deliberately pessimistic because most calls do not use the whole context window. The bound is a safety margin for balance checks, not a promise that spend stays under the turn cap.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -224,8 +235,9 @@ Stored amounts are signed integer credit units (`BIGINT`), never floating point.
 | `CREDIT_UNITS_PER_CREDIT` | `10000` | Credit units in one user-facing credit: $0.01 at `MARKUP=1` (display conversion only). |
 | `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. Values below `1` log a startup warning because usage is sold below provider cost. |
 | `WEB_SEARCH_CREDIT_UNITS` | `10000` | Flat charge for one successful Tavily search: about $0.01 at `MARKUP=1`. Set it from the real Tavily price. |
-| `MAX_TURN_CREDIT_UNITS` | `250000` | Per-turn cap checked before each model call: about $0.25 at `MARKUP=1`. |
+| `MAX_TURN_CREDIT_UNITS` | `250000` | Per-turn cap checked before each model call: about $0.25 at `MARKUP=1`. One final call can exceed it by at most one call's cost. |
 | `MIN_CREDIT_UNITS_TO_START` | `20000` | Minimum balance required to start a non-replay run: about $0.02 at `MARKUP=1`; below it the API returns `402`. |
+| `MAX_OUTPUT_TOKENS_PER_CALL` | `2048` | Hard cap on one model reply (`max_completion_tokens` on the wire), minimum `64`. Bounds how far the last call can overshoot the turn cap. |
 | `MAX_CONCURRENT_RUNS_PER_USER` | `2` | In-process per-user cap on simultaneous runs; above it the API returns `429`. |
 | `SIGNUP_GRANT_UNITS` | `0` | Opt-in trial grant applied on email verification. `0` disables it. |
 

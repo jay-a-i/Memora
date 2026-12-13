@@ -145,6 +145,35 @@ def test_markup_below_one_warns_but_does_not_fail(caplog):
     assert "below 1.0" in caplog.text
 
 
+def test_the_worst_case_one_call_and_turn_are_upper_bounds(monkeypatch):
+    monkeypatch.setattr(pricing.settings, "MAX_CONTEXT_TOKENS", 1000)
+    monkeypatch.setattr(pricing.settings, "MAX_OUTPUT_TOKENS_PER_CALL", 100)
+
+    # (1000 * $1 + 100 * $2) / 1M * 1M units/USD = 1_200 units per call.
+    assert pricing.worst_case_call_units("test/llm") == 1_200
+    assert pricing.worst_case_turn_units("test/llm", 30) == 36_000
+
+
+def test_the_worst_case_turn_requires_at_least_one_call():
+    with pytest.raises(ValueError, match="recursion_limit"):
+        pricing.worst_case_turn_units("test/llm", 0)
+
+
+def test_settings_reject_an_output_cap_below_64():
+    from pydantic import ValidationError
+
+    from core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(MAX_OUTPUT_TOKENS_PER_CALL=63)
+
+
+def test_settings_accept_the_minimum_output_cap():
+    from core.config import Settings
+
+    assert Settings(MAX_OUTPUT_TOKENS_PER_CALL=64).MAX_OUTPUT_TOKENS_PER_CALL == 64
+
+
 def test_the_configured_llm_has_a_price():
     """The test environment must exercise the startup validation path."""
     assert settings.LLM in settings.MODEL_PRICES

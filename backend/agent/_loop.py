@@ -22,6 +22,8 @@ from .state import AgentContext, AgentState
 
 logger = logging.getLogger(__name__)
 
+LENGTH_LIMIT_NOTICE = "\n\n[Response cut off at the configured length limit.]"
+
 # No reasoning/effort controls are sent. They were introduced without a
 # documented requirement, are not universal across OpenRouter models, and
 # change latency, token usage and request compatibility. A model that supports
@@ -34,6 +36,9 @@ llm = ChatOpenAI(
     # Usage metadata is only emitted by OpenRouter while streaming. Without
     # this the node has no token counts to meter and must estimate them.
     stream_usage=True,
+    # langchain-openai 1.8.6 accepts ``max_tokens`` here and serializes it as
+    # OpenRouter's supported ``max_completion_tokens`` request field.
+    max_tokens=settings.MAX_OUTPUT_TOKENS_PER_CALL,
 ).bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
@@ -236,8 +241,27 @@ async def llm_node(state: AgentState, runtime: Runtime):
     if not getattr(response, "tool_calls", None):
         text = _content_as_text(response.content)
         cleaned = sanitize_tool_output(text)
+        finish_reason = (getattr(response, "response_metadata", None) or {}).get(
+            "finish_reason"
+        )
+
+        if finish_reason == "length":
+            cleaned = (
+                f"{cleaned.rstrip()}{LENGTH_LIMIT_NOTICE}"
+                if cleaned
+                else LENGTH_LIMIT_NOTICE.lstrip()
+            )
+
         if cleaned != text:
             response = response.model_copy(update={"content": cleaned})
+
+        if finish_reason == "length":
+            writer = getattr(runtime, "stream_writer", None)
+            if writer is not None:
+                # The notice is generated after the streamed chunks. Send it
+                # through a custom event so the endpoint can include it in the
+                # live answer and in the stored message.
+                writer({"type": "notice", "message": LENGTH_LIMIT_NOTICE})
 
     return {
         "messages": [response],

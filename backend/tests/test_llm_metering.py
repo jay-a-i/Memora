@@ -17,7 +17,8 @@ from services.metering import UsageMeter
 class FakeRuntime:
     def __init__(self, context: AgentContext) -> None:
         self.context = context
-        self.stream_writer = lambda event: None
+        self.events: list[dict] = []
+        self.stream_writer = self.events.append
 
 
 class StubModel:
@@ -110,6 +111,54 @@ async def test_llm_node_estimates_when_usage_is_missing(monkeypatch):
     assert usage.input_tokens > 0
     assert usage.output_tokens > 0
     assert usage.units >= 1
+
+
+async def test_a_length_limited_answer_gets_a_notice(monkeypatch):
+    response = AIMessage(
+        content="A partial answer.",
+        response_metadata={"finish_reason": "length"},
+        usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    )
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    runtime = FakeRuntime(AgentContext(meter=UsageMeter()))
+
+    result = await loop.llm_node(_state(), runtime)
+
+    content = result["messages"][0].content
+    assert content.startswith("A partial answer.")
+    assert loop.LENGTH_LIMIT_NOTICE in content
+    assert runtime.events == [
+        {"type": "notice", "message": loop.LENGTH_LIMIT_NOTICE}
+    ]
+
+
+async def test_a_normal_finish_gets_no_length_notice(monkeypatch):
+    response = AIMessage(
+        content="Complete answer.",
+        response_metadata={"finish_reason": "stop"},
+    )
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    runtime = FakeRuntime(AgentContext(meter=UsageMeter()))
+
+    result = await loop.llm_node(_state(), runtime)
+
+    assert result["messages"][0].content == "Complete answer."
+    assert runtime.events == []
+
+
+async def test_a_length_limited_tool_call_gets_no_notice(monkeypatch):
+    response = AIMessage(
+        content="",
+        response_metadata={"finish_reason": "length"},
+        tool_calls=[{"name": "web_search", "args": {"query": "news"}, "id": "c1"}],
+    )
+    monkeypatch.setattr(loop, "llm", StubModel(response))
+    runtime = FakeRuntime(AgentContext(meter=UsageMeter()))
+
+    result = await loop.llm_node(_state(), runtime)
+
+    assert result["messages"][0].content == ""
+    assert runtime.events == []
 
 
 async def test_llm_node_refuses_to_call_the_model_after_the_cap(monkeypatch):

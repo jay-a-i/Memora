@@ -4,6 +4,7 @@ import logging
 import socket
 import sys
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from logging.handlers import RotatingFileHandler
 
 import uvicorn
@@ -22,6 +23,7 @@ from api.v1.endpoints.health import build_readiness, liveness_payload
 from core import (
     DATABASE_RETRY_AFTER_SECONDS,
     DATABASE_UNAVAILABLE_MESSAGE,
+    GRAPH_RECURSION_LIMIT,
     NON_RETRYABLE_CATEGORIES,
     classify_database_error,
     limiter,
@@ -36,6 +38,8 @@ from services import (
     AuthTokenPurger,
     StaleIngestionRecovery,
     shutdown_cleanup_tasks,
+    worst_case_call_units,
+    worst_case_turn_units,
 )
 
 
@@ -100,8 +104,28 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
+def _units_as_usd(units: int) -> str:
+    """Format charged units as dollars at the configured scale."""
+    return format(
+        Decimal(units) / Decimal(settings.CREDIT_UNITS_PER_USD),
+        ".6f",
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    one_call = worst_case_call_units(settings.LLM)
+    one_turn = worst_case_turn_units(settings.LLM, GRAPH_RECURSION_LIMIT)
+    logger.info(
+        "Worst-case LLM cost (upper bound): one call %s units (~$%s); "
+        "one turn at recursion_limit=%s: %s units (~$%s).",
+        one_call,
+        _units_as_usd(one_call),
+        GRAPH_RECURSION_LIMIT,
+        one_turn,
+        _units_as_usd(one_turn),
+    )
+
     if settings.WEB_CONCURRENCY > 1:
         logger.warning(
             "WEB_CONCURRENCY=%s but this backend assumes exactly one worker: "

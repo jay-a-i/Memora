@@ -30,3 +30,13 @@ def test_request_payload_uses_the_configured_model():
     payload = _chat_model()._get_request_payload("hello")
 
     assert payload["model"] == settings.LLM
+
+
+def test_request_payload_caps_the_output_tokens():
+    from core import settings
+
+    payload = _chat_model()._get_request_payload("hello")
+
+    # langchain-openai 1.8.6 exposes ``max_tokens`` and serializes it as the
+    # OpenRouter-supported ``max_completion_tokens`` field.
+    assert payload["max_completion_tokens"] == settings.MAX_OUTPUT_TOKENS_PER_CALL

@@ -224,6 +224,39 @@ async def test_a_normal_turn_sums_calls_and_reports_usage(monkeypatch):
     assert run_limiter.active_for(user.id) == 0
 
 
+async def test_a_notice_event_is_streamed_and_stored_with_the_answer(monkeypatch):
+    user = make_user(email_verified_at=datetime.now(UTC))
+    db, session = _start(user)
+    recorder = SettlementRecorder(db)
+    monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+    stored = {}
+
+    async def fake_store(_db, _session_id, _turn_id, content, *, sources=None):
+        stored["content"] = content
+
+    monkeypatch.setattr(chat_endpoints, "_store_assistant_turn", fake_store)
+    graph = StubGraph(
+        [
+            ("messages", AIMessage(content="partial")),
+            ("custom", {"type": "notice", "message": "\n\n[cut off]"}),
+        ]
+    )
+
+    response = await chat_endpoints.chat_stream(
+        payload=_payload(session, str(uuid.uuid4())),
+        request=_request(graph),
+        current_user=user,
+        db_session=db,
+    )
+    frames = await _consume(response)
+    events = _events(frames)
+
+    chunks = [event["content"] for event in events if event["type"] == "chunk"]
+    assert "partial" in chunks
+    assert "\n\n[cut off]" in chunks
+    assert stored["content"] == "partial\n\n[cut off]"
+
+
 async def test_a_replay_is_allowed_at_zero_balance_and_writes_no_charge(monkeypatch):
     user = make_user(email_verified_at=datetime.now(UTC))
     db, session = _start(user, balance=0)

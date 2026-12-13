@@ -13,7 +13,12 @@ from .ingestion import (
     wait_for_cleanup_tasks,
 )
 from .metering import UsageMeter
-from .pricing import flat_cost_units, llm_cost_units
+from .pricing import (
+    flat_cost_units,
+    llm_cost_units,
+    worst_case_call_units,
+    worst_case_turn_units,
+)
 from .run_limits import RunLimiter, run_limiter
 
 __all__ = [
@@ -40,4 +45,6 @@ __all__ = [
     "settle_usage",
     "shutdown_cleanup_tasks",
     "wait_for_cleanup_tasks",
+    "worst_case_call_units",
+    "worst_case_turn_units",
 ]
