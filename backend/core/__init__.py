@@ -1,4 +1,4 @@
-from .config import GRAPH_RECURSION_LIMIT, settings
+from .config import GRAPH_RECURSION_LIMIT, asyncpg_database_url, settings
 from ._limiter import check_email_rate_limit, check_user_rate_limit, limiter
 from .db_errors import (
     AUTHENTICATION_FAILED,
@@ -28,6 +28,7 @@ __all__ = [
     "GRAPH_RECURSION_LIMIT",
     "NON_RETRYABLE_CATEGORIES",
     "SafeError",
+    "asyncpg_database_url",
     "check_email_rate_limit",
     "check_user_rate_limit",
     "classify_database_error",

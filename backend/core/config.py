@@ -4,6 +4,7 @@ import logging
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -431,6 +432,47 @@ class Settings(BaseSettings):
                             "ALLOW_ZERO_PRICES=true to bill this model at zero."
                         )
         return self
+
+
+# libpq sslmode values and the asyncpg ``ssl`` parameter each accepts.
+# asyncpg has no "allow" mode; libpq's allow (try plaintext, then SSL)
+# degrades to prefer.
+_SSLMODE_TO_ASYNCPG_SSL = {
+    "disable": "disable",
+    "allow": "prefer",
+    "prefer": "prefer",
+    "require": "require",
+    "verify-ca": "verify-ca",
+    "verify-full": "verify-full",
+}
+
+
+def asyncpg_database_url(database_url: str) -> str:
+    """Derive the asyncpg URL from a DATABASE_URL carrying ``sslmode``.
+
+    Managed-Postgres URLs (Neon/Supabase/RDS style) append libpq's
+    ``?sslmode=require``, which Alembic and the psycopg checkpointer accept
+    but asyncpg rejects with a TypeError on connect. This maps ``sslmode``
+    to asyncpg's ``ssl`` parameter and drops ``sslmode`` (and any existing
+    ``ssl``); URLs without ``sslmode`` pass through unchanged, and the
+    caller's original string remains the one used for psycopg/Alembic.
+    """
+    parts = urlsplit(database_url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    sslmode_values = [value for key, value in query if key == "sslmode"]
+    if not sslmode_values:
+        return database_url
+
+    sslmode = sslmode_values[-1].strip().lower()
+    mapped = _SSLMODE_TO_ASYNCPG_SSL.get(sslmode)
+    if mapped is None:
+        raise ValueError(
+            f"Unsupported sslmode {sslmode_values[-1]!r} in DATABASE_URL; "
+            f"expected one of {sorted(_SSLMODE_TO_ASYNCPG_SSL)}."
+        )
+    remaining = [(k, v) for k, v in query if k not in ("sslmode", "ssl")]
+    remaining.append(("ssl", mapped))
+    return urlunsplit(parts._replace(query=urlencode(remaining)))
 
 
 def warn_about_unknown_env_keys(env_path: Path = BACKEND_DIR / "app.env") -> None:

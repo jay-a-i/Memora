@@ -9,13 +9,16 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from core import classify_database_error, settings
+from core import asyncpg_database_url, classify_database_error, settings
 
 logger = logging.getLogger(__name__)
 
 
+# The API engine speaks asyncpg, which rejects libpq's sslmode parameter;
+# derive its URL (ssl=...) from DATABASE_URL. Alembic and the psycopg
+# checkpointer keep using settings.DATABASE_URL verbatim.
 engine = create_async_engine(
-    settings.DATABASE_URL,
+    asyncpg_database_url(settings.DATABASE_URL),
     echo=settings.DB_ECHO,
     pool_size=settings.DB_POOL_SIZE,
     max_overflow=settings.DB_MAX_OVERFLOW,
