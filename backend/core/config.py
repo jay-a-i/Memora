@@ -126,6 +126,13 @@ class Settings(BaseSettings):
     UNSETTLED_LOG_PATH: str = "logs/unsettled_usage.jsonl"
 
     # Embeddings
+    # Cohere embedding price in USD per million tokens, charged to users at
+    # ingestion time (see services/pricing.embedding_cost_units). Required:
+    # there is no safe default to guess from.
+    EMBEDDING_PRICE_PER_MTOK_USD: Decimal
+    # Minimum balance required to start an upload (about $0.02 at MARKUP=1);
+    # below it the upload endpoint returns 402 before reading the body.
+    MIN_CREDIT_UNITS_TO_UPLOAD: int = Field(default=20_000, ge=0)
     EMBEDDING_DIMENSIONS: int = Field(gt=0)
     EMBEDDING_BATCH_SIZE: int = Field(gt=0)
     # The SDK's built-in retries are disabled, so these govern every call.

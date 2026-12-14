@@ -22,8 +22,10 @@ from db import AsyncSessionLocal, Document, DocumentChunk
 from schemas import DocumentStatus
 
 from .chunking import chunk_text
+from .credits import get_balance, settle_usage
 from .doc_to_md import _doc_to_md, _docx_to_md
 from .embedding import embed_documents
+from .pricing import embedding_cost_units
 
 logger = logging.getLogger(__name__)
 
@@ -573,6 +575,21 @@ class ProcessFile:
             )
 
         chunk_contents = [chunk.page_content for chunk in chunks]
+
+        # Billing is fenced on the attempt id, like every status write: the
+        # endpoint always supplies one, while direct legacy calls without an
+        # attempt (tests, scripts) are unbilled. The balance is read in a
+        # short session and closed before embedding starts, so the expensive
+        # phase still runs with no database session open.
+        estimated_tokens, cost_units = embedding_cost_units(chunk_contents)
+        owner_id: uuid.UUID | None = None
+        if attempt_id is not None:
+            owner_id = await self._fetch_owner_id(document_id, attempt_id)
+            if owner_id is not None:
+                balance = await self._fetch_balance(owner_id)
+                if balance < cost_units:
+                    raise SafeError("Not enough credits to index this document")
+
         embeddings = await self.embed_documents(chunk_contents)
 
         if not embeddings or len(embeddings) != len(chunks):
@@ -602,6 +619,19 @@ class ProcessFile:
                 await self._source_removal_allowed(document_id, attempt_id),
             )
 
+        # Charge only after the chunks are stored. The ref is deterministic
+        # per (document, attempt), so a recovered attempt that re-embeds
+        # cannot double-charge; a failed embedding never reaches this point.
+        if owner_id is not None:
+            await self._settle_ingestion(
+                owner_id=owner_id,
+                cost_units=cost_units,
+                document_id=document_id,
+                attempt_id=attempt_id,
+                chunk_count=len(chunks),
+                estimated_tokens=estimated_tokens,
+            )
+
         logger.info("Ingested document %s: %s chunks", document_id, len(chunks))
         return (
             (
@@ -628,6 +658,57 @@ class ProcessFile:
             result = await db_session.execute(stmt)
             filename = result.scalar_one_or_none()
             return str(filename) if filename is not None else None
+
+    async def _fetch_owner_id(
+        self,
+        document_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+    ) -> uuid.UUID | None:
+        """Short read-only session returning the document owner's user id."""
+        async with self.session_factory() as db_session:
+            stmt = select(Document.user_id).where(
+                Document.id == document_id,
+                Document.status == DocumentStatus.PROCESSING.value,
+                Document.ingestion_attempt_id == attempt_id,
+            )
+            result = await db_session.execute(stmt)
+            owner_id = result.scalar_one_or_none()
+            return uuid.UUID(str(owner_id)) if owner_id is not None else None
+
+    async def _fetch_balance(self, owner_id: uuid.UUID) -> int:
+        """Short session returning the owner's current credit balance."""
+        async with self.session_factory() as db_session:
+            return await get_balance(db_session, owner_id)
+
+    async def _settle_ingestion(
+        self,
+        *,
+        owner_id: uuid.UUID,
+        cost_units: int,
+        document_id: uuid.UUID,
+        attempt_id: uuid.UUID | None,
+        chunk_count: int,
+        estimated_tokens: int,
+    ) -> None:
+        """Charge the embedding cost once for this (document, attempt)."""
+        async with self.session_factory() as db_session:
+            charged = await settle_usage(
+                db_session,
+                owner_id,
+                cost_units,
+                f"ingest:{document_id}:{attempt_id}",
+                meta={
+                    "ingest": {
+                        "chunks": chunk_count,
+                        "estimated_tokens": estimated_tokens,
+                    }
+                },
+            )
+        logger.info(
+            "Settled ingestion for document %s: %s units charged",
+            document_id,
+            charged,
+        )
 
     async def _convert_to_markdown(
         self,

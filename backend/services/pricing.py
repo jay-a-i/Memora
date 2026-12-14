@@ -54,6 +54,24 @@ def worst_case_turn_units(model: str, recursion_limit: int) -> int:
     return worst_case_call_units(model) * recursion_limit
 
 
+def embedding_cost_units(chunk_texts) -> tuple[int, int]:
+    """Estimate ingestion embedding cost for ``chunk_texts``.
+
+    Returns ``(estimated_tokens, units)`` where the token estimate is
+    ``ceil(total_chars / 4)`` and the unit charge prices that estimate at
+    ``EMBEDDING_PRICE_PER_MTOK_USD`` with the usual markup and unit scale,
+    rounded up. Pure decimal arithmetic, matching ``llm_cost_units``.
+    """
+    total_chars = sum(len(text) for text in chunk_texts)
+    tokens = Decimal(total_chars) / Decimal(4)
+    usd = tokens * settings.EMBEDDING_PRICE_PER_MTOK_USD / _UNITS_PER_MTOK
+    units = usd * settings.MARKUP * Decimal(settings.CREDIT_UNITS_PER_USD)
+    return (
+        int(tokens.to_integral_value(rounding=ROUND_CEILING)),
+        int(units.to_integral_value(rounding=ROUND_CEILING)),
+    )
+
+
 def flat_cost_units(name: str) -> int:
     """Return the integer units charged for one non-token tool call."""
     if name == "web_search":
