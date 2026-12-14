@@ -1,3 +1,4 @@
+import difflib
 import json
 import logging
 from decimal import Decimal, InvalidOperation
@@ -24,6 +25,11 @@ class Settings(BaseSettings):
 
     PROJECT_NAME: str
     BACKEND_VERSION: str
+    # development keeps the historical permissive behaviour; production
+    # additionally refuses insecure cookies, placeholder secrets, plaintext
+    # SMTP to remote hosts and silently-free model prices (see the
+    # environment guards model validator below).
+    APP_ENV: Literal["development", "test", "production"] = "development"
     CORS_ORIGINS: Annotated[list[str], NoDecode]
     FRONTEND_URL: str
     REDIS_URL: str
@@ -105,6 +111,10 @@ class Settings(BaseSettings):
     # USD per million tokens for every model the app may call, as decimal
     # strings. An unknown model must fail at startup instead of billing zero.
     MODEL_PRICES: dict[str, dict[str, str]]
+    # Production refuses zero prices (except :free models) unless this is
+    # explicitly set; every environment warns when the configured LLM would
+    # bill at zero.
+    ALLOW_ZERO_PRICES: bool = False
     # Flat charge for one successful Tavily web search: about $0.01 at
     # MARKUP=1. Set this from the real Tavily price; it is not a token cost.
     WEB_SEARCH_CREDIT_UNITS: int = Field(default=10_000, ge=0)
@@ -225,7 +235,7 @@ class Settings(BaseSettings):
             raise ValueError("This API key cannot be empty.")
         return value.strip()
 
-    @field_validator("SMTP_SECURITY", "LOG_FORMAT", mode="before")
+    @field_validator("SMTP_SECURITY", "LOG_FORMAT", "APP_ENV", mode="before")
     @classmethod
     def _normalise_choice(cls, value):
         if isinstance(value, str):
@@ -345,5 +355,113 @@ class Settings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def _check_environment_guards(self) -> "Settings":
+        """Refuse configurations that would silently leak or under-bill.
+
+        The HTTPS-cookie rule applies everywhere: a frontend served over
+        HTTPS with a non-Secure session cookie hands the cookie to any
+        plaintext downgrade on the same host. Production adds placeholder
+        secrets, plaintext SMTP to remote relays (credentials and reset
+        tokens would cross the network in cleartext) and zero model prices.
+        """
+        if self.FRONTEND_URL.startswith("https://") and not self.COOKIE_SECURE:
+            raise ValueError(
+                "COOKIE_SECURE must be true when FRONTEND_URL uses https://; "
+                "otherwise the session cookie is sent over plaintext HTTP."
+            )
+
+        # Every environment: say so when the configured model bills at zero.
+        llm_prices = self.MODEL_PRICES.get(self.LLM, {})
+        try:
+            llm_is_zero_priced = all(
+                Decimal(str(llm_prices[key])) == 0
+                for key in ("input_per_mtok_usd", "output_per_mtok_usd")
+            )
+        except (InvalidOperation, KeyError, ValueError):
+            llm_is_zero_priced = False
+        if llm_is_zero_priced and not self.LLM.endswith(":free"):
+            logger.warning(
+                "MODEL_PRICES for the configured LLM (%s) are both zero; "
+                "LLM usage will be billed at zero units.",
+                self.LLM,
+            )
+
+        if self.APP_ENV != "production":
+            return self
+
+        if not self.COOKIE_SECURE:
+            raise ValueError("COOKIE_SECURE must be true in production.")
+
+        for field in (
+            "OPENROUTER_API_KEY",
+            "COHERE_API_KEY",
+            "TAVILY_API_KEY",
+            "SMTP_PASSWORD",
+            "LLM",
+            "EMBEDDING_MODEL",
+        ):
+            value = str(getattr(self, field) or "").strip()
+            if not value or value.startswith("change_me"):
+                raise ValueError(
+                    f"{field} must be set to a real value in production "
+                    "(empty or a change_me placeholder found)."
+                )
+
+        if self.SMTP_SECURITY == "none" and self.SMTP_HOST.strip().lower() not in (
+            "localhost",
+            "127.0.0.1",
+        ):
+            raise ValueError(
+                "SMTP_SECURITY=none is only allowed for a local relay in "
+                "production (SMTP_HOST must be localhost or 127.0.0.1); "
+                "credentials and password-reset tokens would otherwise be "
+                "sent in cleartext."
+            )
+
+        if not self.ALLOW_ZERO_PRICES:
+            for model, prices in self.MODEL_PRICES.items():
+                if model.endswith(":free"):
+                    continue
+                for key in ("input_per_mtok_usd", "output_per_mtok_usd"):
+                    if Decimal(str(prices[key])) == 0:
+                        raise ValueError(
+                            f"MODEL_PRICES[{model!r}][{key!r}] is zero; set a "
+                            "real price, use a :free model id, or set "
+                            "ALLOW_ZERO_PRICES=true to bill this model at zero."
+                        )
+        return self
+
+
+def warn_about_unknown_env_keys(env_path: Path = BACKEND_DIR / "app.env") -> None:
+    """Warn about keys in ``app.env`` that Settings will silently ignore.
+
+    ``extra="ignore"`` keeps unknown keys non-fatal, but a typo such as
+    ``COOKIE_SECUR=true`` would otherwise disable a guard without a trace.
+    Suggests the closest field name; never raises storage errors (a missing
+    file simply means env vars carry the configuration).
+    """
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    fields = set(Settings.model_fields)
+    seen: set[str] = set()
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if not key or key in seen or key in fields:
+            continue
+        seen.add(key)
+        message = f"Unknown setting {key!r} in {env_path.name} will be ignored."
+        suggestion = difflib.get_close_matches(key, fields, n=1)
+        if suggestion:
+            message += f" Did you mean {suggestion[0]!r}?"
+        logger.warning(message)
+
 
 settings = Settings()
+warn_about_unknown_env_keys()
