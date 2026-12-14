@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from agent import checkpointer_manager, get_graph
 from api import router
+from api.v1.endpoints.chat import wait_for_pending_settles
 from api.v1.endpoints.health import build_readiness, liveness_payload
 from core import (
     DATABASE_RETRY_AFTER_SECONDS,
@@ -185,6 +186,10 @@ async def lifespan(app: FastAPI):
         # before the engine is disposed, but never wait forever.
         await shutdown_cleanup_tasks(settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS)
         await checkpointer_manager.stop()
+        # Shielded chat settlements may outlive their streams; finish them
+        # (bounded by the same timeout) before the engine they write through
+        # is disposed.
+        await wait_for_pending_settles(settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS)
         await engine.dispose()
 
         logger.info("Backend shutdown complete.")

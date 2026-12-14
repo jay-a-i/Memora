@@ -121,6 +121,9 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_RUNS_PER_USER: int = Field(default=2, ge=1)
     # Opt-in trial credit granted when an email is verified. Zero disables it.
     SIGNUP_GRANT_UNITS: int = Field(default=0, ge=0)
+    # Append-only JSONL log of settlements that failed every retry, replayed
+    # by scripts/replay_unsettled.py. Relative to the working directory.
+    UNSETTLED_LOG_PATH: str = "logs/unsettled_usage.jsonl"
 
     # Embeddings
     EMBEDDING_DIMENSIONS: int = Field(gt=0)
