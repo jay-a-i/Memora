@@ -25,7 +25,7 @@ from api.v1.utils import (
     clamp_page,
 )
 from core import settings
-from db import Document, DocumentChunk, User, get_db
+from db import CreditAccount, Document, DocumentChunk, User, get_db
 from schemas import (
     DocumentChunkResponse,
     DocumentChunksResponse,
@@ -104,6 +104,22 @@ async def upload_document(
                 f"Unsupported format '{file_ext}'. Allowed formats: "
                 f"{', '.join(settings.ALLOWED_EXTENSIONS)}"
             ),
+        )
+
+    # Credit gate before any body-dependent work: ingestion embeds with
+    # operator-funded Cohere calls, so an account that cannot cover the
+    # minimum upload balance is rejected before the file is read or written.
+    # A missing account row reads as zero (ingestion would create it on
+    # settle); this read deliberately commits nothing.
+    balance_row = (
+        await db.execute(
+            select(CreditAccount.balance).where(CreditAccount.user_id == current_user.id)
+        )
+    ).scalar_one_or_none()
+    if int(balance_row or 0) < settings.MIN_CREDIT_UNITS_TO_UPLOAD:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Insufficient credits",
         )
 
     # Quotas are checked before the byte stream is written to disk. The two

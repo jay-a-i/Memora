@@ -1,8 +1,10 @@
+import difflib
 import json
 import logging
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -24,6 +26,11 @@ class Settings(BaseSettings):
 
     PROJECT_NAME: str
     BACKEND_VERSION: str
+    # development keeps the historical permissive behaviour; production
+    # additionally refuses insecure cookies, placeholder secrets, plaintext
+    # SMTP to remote hosts and silently-free model prices (see the
+    # environment guards model validator below).
+    APP_ENV: Literal["development", "test", "production"] = "development"
     CORS_ORIGINS: Annotated[list[str], NoDecode]
     FRONTEND_URL: str
     REDIS_URL: str
@@ -80,6 +87,12 @@ class Settings(BaseSettings):
     # Applied by the pure-ASGI upload guard before any multipart body is read,
     # so even a fake session cookie cannot spend MAX_UPLOAD_BYTES per request.
     UPLOAD_IP_RATE_PER_MINUTE: int = Field(default=30, ge=1)
+    # Bound on the chat request's messages list. Only the last message is
+    # used, but the whole list is parsed first, so cap it at the schema.
+    CHAT_MAX_MESSAGES: int = Field(default=50, ge=1)
+    # Bound on every non-multipart request body, enforced by the pure-ASGI
+    # JSON body guard before parsing (Content-Length and streamed bytes).
+    MAX_JSON_BODY_BYTES: int = Field(default=1_048_576, ge=1)
     MAX_DOCUMENTS_PER_USER: int = Field(default=50, ge=1)
     MAX_CONCURRENT_INGESTIONS_PER_USER: int = Field(default=3, ge=1)
 
@@ -105,6 +118,10 @@ class Settings(BaseSettings):
     # USD per million tokens for every model the app may call, as decimal
     # strings. An unknown model must fail at startup instead of billing zero.
     MODEL_PRICES: dict[str, dict[str, str]]
+    # Production refuses zero prices (except :free models) unless this is
+    # explicitly set; every environment warns when the configured LLM would
+    # bill at zero.
+    ALLOW_ZERO_PRICES: bool = False
     # Flat charge for one successful Tavily web search: about $0.01 at
     # MARKUP=1. Set this from the real Tavily price; it is not a token cost.
     WEB_SEARCH_CREDIT_UNITS: int = Field(default=10_000, ge=0)
@@ -121,8 +138,18 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_RUNS_PER_USER: int = Field(default=2, ge=1)
     # Opt-in trial credit granted when an email is verified. Zero disables it.
     SIGNUP_GRANT_UNITS: int = Field(default=0, ge=0)
+    # Append-only JSONL log of settlements that failed every retry, replayed
+    # by scripts/replay_unsettled.py. Relative to the working directory.
+    UNSETTLED_LOG_PATH: str = "logs/unsettled_usage.jsonl"
 
     # Embeddings
+    # Cohere embedding price in USD per million tokens, charged to users at
+    # ingestion time (see services/pricing.embedding_cost_units). Required:
+    # there is no safe default to guess from.
+    EMBEDDING_PRICE_PER_MTOK_USD: Decimal
+    # Minimum balance required to start an upload (about $0.02 at MARKUP=1);
+    # below it the upload endpoint returns 402 before reading the body.
+    MIN_CREDIT_UNITS_TO_UPLOAD: int = Field(default=20_000, ge=0)
     EMBEDDING_DIMENSIONS: int = Field(gt=0)
     EMBEDDING_BATCH_SIZE: int = Field(gt=0)
     # The SDK's built-in retries are disabled, so these govern every call.
@@ -215,7 +242,7 @@ class Settings(BaseSettings):
             raise ValueError("This API key cannot be empty.")
         return value.strip()
 
-    @field_validator("SMTP_SECURITY", "LOG_FORMAT", mode="before")
+    @field_validator("SMTP_SECURITY", "LOG_FORMAT", "APP_ENV", mode="before")
     @classmethod
     def _normalise_choice(cls, value):
         if isinstance(value, str):
@@ -335,5 +362,154 @@ class Settings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def _check_environment_guards(self) -> "Settings":
+        """Refuse configurations that would silently leak or under-bill.
+
+        The HTTPS-cookie rule applies everywhere: a frontend served over
+        HTTPS with a non-Secure session cookie hands the cookie to any
+        plaintext downgrade on the same host. Production adds placeholder
+        secrets, plaintext SMTP to remote relays (credentials and reset
+        tokens would cross the network in cleartext) and zero model prices.
+        """
+        if self.FRONTEND_URL.startswith("https://") and not self.COOKIE_SECURE:
+            raise ValueError(
+                "COOKIE_SECURE must be true when FRONTEND_URL uses https://; "
+                "otherwise the session cookie is sent over plaintext HTTP."
+            )
+
+        # Every environment: say so when the configured model bills at zero.
+        llm_prices = self.MODEL_PRICES.get(self.LLM, {})
+        try:
+            llm_is_zero_priced = all(
+                Decimal(str(llm_prices[key])) == 0
+                for key in ("input_per_mtok_usd", "output_per_mtok_usd")
+            )
+        except (InvalidOperation, KeyError, ValueError):
+            llm_is_zero_priced = False
+        if llm_is_zero_priced and not self.LLM.endswith(":free"):
+            logger.warning(
+                "MODEL_PRICES for the configured LLM (%s) are both zero; "
+                "LLM usage will be billed at zero units.",
+                self.LLM,
+            )
+
+        if self.APP_ENV != "production":
+            return self
+
+        if not self.COOKIE_SECURE:
+            raise ValueError("COOKIE_SECURE must be true in production.")
+
+        for field in (
+            "OPENROUTER_API_KEY",
+            "COHERE_API_KEY",
+            "TAVILY_API_KEY",
+            "SMTP_PASSWORD",
+            "LLM",
+            "EMBEDDING_MODEL",
+        ):
+            value = str(getattr(self, field) or "").strip()
+            if not value or value.startswith("change_me"):
+                raise ValueError(
+                    f"{field} must be set to a real value in production "
+                    "(empty or a change_me placeholder found)."
+                )
+
+        if self.SMTP_SECURITY == "none" and self.SMTP_HOST.strip().lower() not in (
+            "localhost",
+            "127.0.0.1",
+        ):
+            raise ValueError(
+                "SMTP_SECURITY=none is only allowed for a local relay in "
+                "production (SMTP_HOST must be localhost or 127.0.0.1); "
+                "credentials and password-reset tokens would otherwise be "
+                "sent in cleartext."
+            )
+
+        if not self.ALLOW_ZERO_PRICES:
+            for model, prices in self.MODEL_PRICES.items():
+                if model.endswith(":free"):
+                    continue
+                for key in ("input_per_mtok_usd", "output_per_mtok_usd"):
+                    if Decimal(str(prices[key])) == 0:
+                        raise ValueError(
+                            f"MODEL_PRICES[{model!r}][{key!r}] is zero; set a "
+                            "real price, use a :free model id, or set "
+                            "ALLOW_ZERO_PRICES=true to bill this model at zero."
+                        )
+        return self
+
+
+# libpq sslmode values and the asyncpg ``ssl`` parameter each accepts.
+# asyncpg has no "allow" mode; libpq's allow (try plaintext, then SSL)
+# degrades to prefer.
+_SSLMODE_TO_ASYNCPG_SSL = {
+    "disable": "disable",
+    "allow": "prefer",
+    "prefer": "prefer",
+    "require": "require",
+    "verify-ca": "verify-ca",
+    "verify-full": "verify-full",
+}
+
+
+def asyncpg_database_url(database_url: str) -> str:
+    """Derive the asyncpg URL from a DATABASE_URL carrying ``sslmode``.
+
+    Managed-Postgres URLs (Neon/Supabase/RDS style) append libpq's
+    ``?sslmode=require``, which Alembic and the psycopg checkpointer accept
+    but asyncpg rejects with a TypeError on connect. This maps ``sslmode``
+    to asyncpg's ``ssl`` parameter and drops ``sslmode`` (and any existing
+    ``ssl``); URLs without ``sslmode`` pass through unchanged, and the
+    caller's original string remains the one used for psycopg/Alembic.
+    """
+    parts = urlsplit(database_url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    sslmode_values = [value for key, value in query if key == "sslmode"]
+    if not sslmode_values:
+        return database_url
+
+    sslmode = sslmode_values[-1].strip().lower()
+    mapped = _SSLMODE_TO_ASYNCPG_SSL.get(sslmode)
+    if mapped is None:
+        raise ValueError(
+            f"Unsupported sslmode {sslmode_values[-1]!r} in DATABASE_URL; "
+            f"expected one of {sorted(_SSLMODE_TO_ASYNCPG_SSL)}."
+        )
+    remaining = [(k, v) for k, v in query if k not in ("sslmode", "ssl")]
+    remaining.append(("ssl", mapped))
+    return urlunsplit(parts._replace(query=urlencode(remaining)))
+
+
+def warn_about_unknown_env_keys(env_path: Path = BACKEND_DIR / "app.env") -> None:
+    """Warn about keys in ``app.env`` that Settings will silently ignore.
+
+    ``extra="ignore"`` keeps unknown keys non-fatal, but a typo such as
+    ``COOKIE_SECUR=true`` would otherwise disable a guard without a trace.
+    Suggests the closest field name; never raises storage errors (a missing
+    file simply means env vars carry the configuration).
+    """
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    fields = set(Settings.model_fields)
+    seen: set[str] = set()
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if not key or key in seen or key in fields:
+            continue
+        seen.add(key)
+        message = f"Unknown setting {key!r} in {env_path.name} will be ignored."
+        suggestion = difflib.get_close_matches(key, fields, n=1)
+        if suggestion:
+            message += f" Did you mean {suggestion[0]!r}?"
+        logger.warning(message)
+
 
 settings = Settings()
+warn_about_unknown_env_keys()

@@ -65,9 +65,28 @@ def _update_values(statement: Update) -> dict[str, object]:
     return values
 
 
+def _credit_table_of(statement) -> str | None:
+    """Credit table name when a statement targets one, else None."""
+    table = getattr(statement, "table", None)
+    if table is not None and getattr(table, "name", None) in (
+        "credit_accounts",
+        "credit_ledger",
+    ):
+        return table.name
+    try:
+        entity = statement.column_descriptions[0].get("entity")
+    except Exception:
+        return None
+    tablename = getattr(entity, "__tablename__", None)
+    return tablename if tablename in ("credit_accounts", "credit_ledger") else None
+
+
 class StubSession:
     def __init__(self, controller: SessionController) -> None:
         self.controller = controller
+        # Sessions used only for credit reads/writes keep their commits and
+        # rollbacks out of the event log the ingestion assertions inspect.
+        self.credit_session = False
 
     async def __aenter__(self) -> StubSession:
         self.controller.active_sessions += 1
@@ -81,6 +100,9 @@ class StubSession:
         self.controller.active_sessions -= 1
 
     async def execute(self, statement, params=None) -> FakeResult:
+        if _credit_table_of(statement) is not None:
+            self.credit_session = True
+            return self.controller.credit_execute(statement)
         if isinstance(statement, Select):
             return self.controller.select(statement)
         if isinstance(statement, Update):
@@ -99,12 +121,14 @@ class StubSession:
             raise self.controller.fail_flush
 
     async def commit(self) -> None:
-        self.controller.events.append("commit")
         if self.controller.fail_commit is not None:
             raise self.controller.fail_commit
+        if not self.credit_session:
+            self.controller.events.append("commit")
 
     async def rollback(self) -> None:
-        self.controller.events.append("rollback")
+        if not self.credit_session:
+            self.controller.events.append("rollback")
 
 
 class SessionController:
@@ -125,6 +149,9 @@ class SessionController:
         self.fail_update: BaseException | None = None
         self.fail_select_on: int | None = None
         self.select_error: BaseException | None = None
+        self.credit_balance: int = 10_000_000
+        self.ledger: list[SimpleNamespace] = []
+        self._next_ledger_id = 1
 
     def factory(self) -> StubSession:
         self.sessions_opened += 1
@@ -142,7 +169,62 @@ class SessionController:
         description = statement.column_descriptions[0]
         if description.get("name") == "filename":
             return FakeResult([self.document.filename])
+        if description.get("name") == "user_id":
+            return FakeResult([getattr(self.document, "user_id", None)])
         return FakeResult([self.document])
+
+    def credit_execute(self, statement) -> FakeResult:
+        """Simulate the credit tables settle_usage/balance reads write."""
+        from sqlalchemy import Insert, Select, Update
+
+        if isinstance(statement, Insert):
+            params = statement.compile().params
+            if getattr(statement.table, "name", None) == "credit_accounts":
+                return FakeResult([1])
+            kind, ref = params.get("kind"), params.get("ref")
+            if any(e.kind == kind and e.ref == ref for e in self.ledger):
+                return FakeResult([])  # (kind, ref) unique conflict
+            entry = SimpleNamespace(
+                id=self._next_ledger_id,
+                user_id=params.get("user_id"),
+                kind=kind,
+                amount=params.get("amount"),
+                balance_after=params.get("balance_after"),
+                ref=ref,
+                meta_=params.get("meta"),
+            )
+            self._next_ledger_id += 1
+            self.ledger.append(entry)
+            return FakeResult([entry.id])
+
+        if isinstance(statement, Update):
+            values = _update_values(statement)
+            if isinstance(values.get("balance"), int):
+                self.credit_balance = values["balance"]
+            result = FakeResult()
+            result.rowcount = 1
+            return result
+
+        if isinstance(statement, Select):
+            description = statement.column_descriptions[0]
+            if description.get("name") == "balance":
+                return FakeResult([self.credit_balance])
+            binds: dict[str, object] = {}
+            where = getattr(statement, "whereclause", None)
+            clauses = where.clauses if isinstance(where, BooleanClauseList) else [where]
+            for clause in clauses:
+                if isinstance(clause, BinaryExpression) and isinstance(
+                    clause.right, BindParameter
+                ):
+                    binds[clause.left.name] = clause.right.value
+            for entry in self.ledger:
+                if "id" in binds and entry.id == binds["id"]:
+                    return FakeResult([entry])
+                if "ref" in binds and entry.ref == binds["ref"] and entry.kind == binds.get("kind"):
+                    return FakeResult([entry])
+            return FakeResult([])
+
+        return FakeResult()
 
     def update(self, statement: Update) -> FakeResult:
         if self.fail_update is not None:
@@ -175,6 +257,7 @@ def _chunk(text: str = "hello world") -> SimpleNamespace:
 
 def _document() -> SimpleNamespace:
     return SimpleNamespace(
+        user_id=uuid.uuid4(),
         filename="report.txt",
         status="PROCESSING",
         error_message=None,

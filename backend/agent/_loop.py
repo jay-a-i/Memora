@@ -202,20 +202,28 @@ async def llm_node(state: AgentState, runtime: Runtime):
 
     meter = _meter_of(runtime)
 
-    # Stop before spending more once the turn has reached its cap. The answer
-    # is a normal final message, so the graph ends without a tool call.
-    if meter is not None and meter.total_units >= settings.MAX_TURN_CREDIT_UNITS:
+    # Stop before spending more once the turn has reached its budget: the
+    # per-run reservation made at the chat gate, or the global turn cap for
+    # runs constructed outside the endpoint. The answer is a normal final
+    # message, so the graph ends without a tool call.
+    budget_units = (
+        meter.budget_units
+        if meter is not None and meter.budget_units is not None
+        else settings.MAX_TURN_CREDIT_UNITS
+    )
+    if meter is not None and meter.total_units >= budget_units:
         logger.info(
-            "Turn credit cap reached (%s >= %s units); skipping the model call",
+            "Turn credit budget reached (%s >= %s units); skipping the model call",
             meter.total_units,
-            settings.MAX_TURN_CREDIT_UNITS,
+            budget_units,
         )
         return {
             "messages": [
                 AIMessage(
                     content=(
-                        "This message reached the per-message usage limit. "
-                        "Send a shorter follow-up or start a new message."
+                        "This message reached the usage limit of the credits "
+                        "available. Send a shorter follow-up or start a new "
+                        "message."
                     )
                 )
             ]

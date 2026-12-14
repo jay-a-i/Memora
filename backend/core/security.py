@@ -35,6 +35,10 @@ class _UploadBodyTooLarge(BaseException):
     """Internal sentinel; BaseException keeps Starlette's 500 handler out of it."""
 
 
+class _JsonBodyTooLarge(BaseException):
+    """Internal sentinel for the JSON body guard (see _UploadBodyTooLarge)."""
+
+
 def _header(scope: Scope, name: bytes) -> bytes | None:
     for key, value in scope.get("headers", []):
         if key.lower() == name:
@@ -176,6 +180,87 @@ class UploadGuardMiddleware:
                 send,
                 status.HTTP_413_CONTENT_TOO_LARGE,
                 f"File exceeds the {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
+            )
+
+
+class JsonBodyGuardMiddleware:
+    """Bound every non-multipart request body before it is parsed.
+
+    Mirrors the upload guard's two checks with ``MAX_JSON_BODY_BYTES``:
+
+    * ``Content-Length`` above the cap -> 413 without reading the body.
+    * A chunked body counted as it streams; exceeding the cap aborts with
+      413 (a started response is left to the endpoint's own checks).
+
+    Multipart requests and the upload path itself are untouched — the
+    upload guard owns those, including its larger allowance. Requests with
+    neither a length nor a transfer-encoding header carry no body to bound
+    and pass straight through.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http" or scope.get("path") == UPLOAD_PATH:
+            await self.app(scope, receive, send)
+            return
+
+        content_type = (_header(scope, b"content-type") or b"").decode(
+            "latin-1"
+        ).lower()
+        if content_type.startswith("multipart/form-data"):
+            await self.app(scope, receive, send)
+            return
+
+        raw_length = _header(scope, b"content-length")
+        has_transfer_encoding = _header(scope, b"transfer-encoding") is not None
+        if raw_length is None and not has_transfer_encoding:
+            await self.app(scope, receive, send)
+            return
+
+        cap = settings.MAX_JSON_BODY_BYTES
+        if raw_length is not None:
+            try:
+                declared_length = int(raw_length)
+            except ValueError:
+                declared_length = None
+            if declared_length is not None and declared_length > cap:
+                await _send_json(
+                    send,
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    f"Request body exceeds the {cap} byte limit.",
+                )
+                return
+
+        received = 0
+        response_started = False
+
+        async def guarded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:
+                    raise _JsonBodyTooLarge
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, guarded_send)
+        except _JsonBodyTooLarge:
+            if response_started:
+                logger.warning("JSON body exceeded the cap after a response had started")
+                return
+            await _send_json(
+                send,
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                f"Request body exceeds the {cap} byte limit.",
             )
 
 

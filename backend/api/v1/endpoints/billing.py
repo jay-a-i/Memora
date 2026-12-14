@@ -61,6 +61,10 @@ def _ledger_summary(entry: CreditLedger) -> str:
     meta = entry.meta_ if isinstance(entry.meta_, dict) else {}
 
     if entry.kind == "usage":
+        ingest = meta.get("ingest")
+        if isinstance(ingest, dict) and isinstance(ingest.get("chunks"), int):
+            chunks = ingest["chunks"]
+            return f"Document indexing, {chunks} chunk{'s' if chunks != 1 else ''}"
         summary = _usage_summary(meta.get("usage"))
         return summary or "Usage"
 

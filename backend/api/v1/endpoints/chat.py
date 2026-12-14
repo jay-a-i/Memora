@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import uuid
+from pathlib import Path
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -15,6 +17,7 @@ from langchain_core.messages import (
 )
 from langgraph.errors import GraphRecursionError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tools import ToolOutputStreamFilter, sanitize_tool_output
@@ -62,6 +65,42 @@ router = APIRouter()
 # garbage collected before it writes the ledger row.
 _background_settles: set[asyncio.Task] = set()
 
+# Settlement is retried on database/connection errors only: the ref is
+# idempotent in the ledger, so a retry after a partial failure cannot
+# double-charge. Delays are kept short because the answer is already with
+# the client; anything still unsettled after the last attempt is logged to
+# UNSETTLED_LOG_PATH for scripts/replay_unsettled.py instead of being lost.
+_SETTLE_MAX_ATTEMPTS = 3
+_SETTLE_RETRY_DELAYS = (0.2, 0.6)
+
+
+def _is_retryable_settle_error(exc: BaseException) -> bool:
+    return isinstance(exc, (SQLAlchemyError, OSError))
+
+
+def _append_unsettled_log(
+    *,
+    user_id: uuid.UUID,
+    units: int,
+    ref: str,
+    meta: dict[str, Any],
+) -> None:
+    """Record one unsettled charge for later replay. Never raises."""
+    try:
+        path = Path(settings.UNSETTLED_LOG_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "user_id": str(user_id),
+            "units": units,
+            "ref": ref,
+            "meta": meta,
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, default=str) + "\n")
+    except Exception:
+        logger.exception("Failed to write the unsettled-usage log for run %s", ref)
+
 
 async def _settle_in_new_session(
     *,
@@ -74,24 +113,72 @@ async def _settle_in_new_session(
 
     The request's session is still open while the SSE response streams and a
     client disconnect may cancel its scope, so settlement never reuses it.
+    Database/connection failures are retried with the same ref; when every
+    attempt fails the charge is appended to the unsettled-usage log and the
+    error propagates to the shielded settler's caller.
     """
+    attempts = 0
     try:
-        async with AsyncSessionLocal() as settle_db:
-            charged = 0
-            if units > 0:
-                charged = await settle_usage(settle_db, user_id, units, ref, meta)
-            balance = await get_balance(settle_db, user_id)
-        return charged, balance
+        while True:
+            attempts += 1
+            try:
+                async with AsyncSessionLocal() as settle_db:
+                    charged = 0
+                    # A waived (empty-answer) settle carries units=0 plus a
+                    # waived marker in meta; it still writes its audit row.
+                    write_zero_row = (meta or {}).get("waived") == "empty_answer"
+                    if units > 0 or write_zero_row:
+                        charged = await settle_usage(
+                            settle_db,
+                            user_id,
+                            units,
+                            ref,
+                            meta,
+                            write_zero_row=write_zero_row,
+                        )
+                    balance = await get_balance(settle_db, user_id)
+                return charged, balance
+            except Exception as exc:
+                if attempts >= _SETTLE_MAX_ATTEMPTS or not _is_retryable_settle_error(exc):
+                    raise
+                await asyncio.sleep(_SETTLE_RETRY_DELAYS[attempts - 1])
     except Exception:
         # Losing a charge is a billing incident; losing the answer is not. The
-        # stream must never change because this background write failed.
+        # stream must never change because this background write failed, but
+        # the charge is now durable in the unsettled log for replay.
+        _append_unsettled_log(user_id=user_id, units=units, ref=ref, meta=meta)
         logger.error(
-            "Failed to settle credits for run %s (%s units)",
+            "Failed to settle credits for run %s (%s units) after %s attempt(s)",
             ref,
             units,
+            attempts,
             exc_info=True,
         )
         raise
+
+
+async def wait_for_pending_settles(timeout: float) -> None:
+    """Let in-flight shielded settlements finish before the engine closes.
+
+    Called from lifespan shutdown with the ingestion shutdown timeout: a
+    settle still running at the deadline is abandoned (its task keeps the
+    strong reference until it ends or the process exits) and stays visible
+    in the unsettled log path documented for replay.
+    """
+    pending = [task for task in list(_background_settles) if not task.done()]
+    if not pending:
+        return
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*pending, return_exceptions=True),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        logger.warning(
+            "Timed out after %ss waiting for %d pending settlement(s)",
+            timeout,
+            len(pending),
+        )
 
 
 def _retrieve_settle_result(task: asyncio.Task) -> None:
@@ -157,6 +244,7 @@ async def chat_stream(
 
     lock_transferred_to_stream = False
     run_slot_acquired = False
+    reserved_units_for_run = 0
 
     try:
         if not payload.messages or not payload.messages[-1].content.strip():
@@ -403,18 +491,23 @@ async def chat_stream(
 
         # A replay makes no model calls and is allowed even at zero balance.
         # Anything that will run the graph needs enough credit to start and a
-        # free per-user run slot before streaming begins.
+        # free per-user run slot before streaming begins. The run also
+        # reserves its budget (capped at what is actually available after
+        # other runs' reservations) so concurrent runs cannot both spend the
+        # same balance; the reservation is released with the run slot below.
         if replay_answer is None:
             await ensure_account(db_session, current_user.id)
             balance = await get_balance(db_session, current_user.id)
+            available = balance - run_limiter.reserved_for(current_user.id)
 
-            if balance < settings.MIN_CREDIT_UNITS_TO_START:
+            if available < settings.MIN_CREDIT_UNITS_TO_START:
                 return JSONResponse(
                     status_code=status.HTTP_402_PAYMENT_REQUIRED,
                     content={
                         "detail": "Insufficient credits",
                         "balance": credits_as_text(balance),
                         "balance_units": balance,
+                        "available_units": available,
                     },
                 )
 
@@ -430,6 +523,9 @@ async def chat_stream(
                 )
 
             run_slot_acquired = True
+            reserved_units_for_run = min(settings.MAX_TURN_CREDIT_UNITS, available)
+            run_limiter.reserve(current_user.id, reserved_units_for_run)
+            run_context.meter.budget_units = reserved_units_for_run
 
             # Claim last: a 402 or 429 rejection above must not leave an
             # unfinished turn behind. A 409 here releases the slot in the
@@ -455,6 +551,7 @@ async def chat_stream(
         await db_session.commit()
 
         async def sse_generator() -> AsyncGenerator[str, None]:
+            nonlocal reserved_units_for_run
             current_parts: list[str] = []
             collected_sources: list[dict] = (
                 list(checkpoint_sources) if resume_existing_run else []
@@ -464,6 +561,11 @@ async def chat_stream(
             run_id = uuid.uuid4()
             settlement: tuple[int, int] | None = None
             settle_done = False
+            # Set on the empty-answer path: that run is waived (see
+            # settle_once) because the client is told to retry the same
+            # turn_id, and charging both attempts would bill one logical
+            # turn twice.
+            empty_answer = False
 
             async def settle_once() -> tuple[int, int] | None:
                 """Settle this run once, on success or on any failure path."""
@@ -481,12 +583,21 @@ async def chat_stream(
                 if replay_answer is None and meter is not None:
                     units = meter.total_units
 
+                meta: dict[str, Any] = (
+                    {"usage": meter.breakdown()} if meter is not None else {}
+                )
+                if empty_answer:
+                    # Waived: settle zero units but keep the usage breakdown
+                    # in one audit row so the attempt stays reconcilable.
+                    units = 0
+                    meta = {"waived": "empty_answer", **meta}
+
                 try:
                     settlement = await _settle_shielded(
                         user_id=current_user.id,
                         units=units,
                         ref=f"{session_uuid}:{payload.turn_id}:{run_id}",
-                        meta={"usage": meter.breakdown()} if meter is not None else {},
+                        meta=meta,
                     )
                 except Exception:
                     # Already logged at ERROR with the run id and units by the
@@ -652,6 +763,7 @@ async def chat_stream(
                     answer = sanitize_tool_output("".join(current_parts))
 
                     if not answer.strip():
+                        empty_answer = True
                         await db_session.rollback()
 
                         yield _sse(
@@ -737,6 +849,11 @@ async def chat_stream(
                     session_lock.release()
                     if run_slot_acquired:
                         run_limiter.release(current_user.id)
+                    if reserved_units_for_run:
+                        run_limiter.release_reservation(
+                            current_user.id, reserved_units_for_run
+                        )
+                        reserved_units_for_run = 0
 
         response = StreamingResponse(
             sse_generator(),
@@ -756,6 +873,9 @@ async def chat_stream(
             session_lock.release()
             if run_slot_acquired:
                 run_limiter.release(current_user.id)
+            if reserved_units_for_run:
+                run_limiter.release_reservation(current_user.id, reserved_units_for_run)
+                reserved_units_for_run = 0
 
 
 @router.post(

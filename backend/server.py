@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from agent import checkpointer_manager, get_graph
 from api import router
+from api.v1.endpoints.chat import wait_for_pending_settles
 from api.v1.endpoints.health import build_readiness, liveness_payload
 from core import (
     DATABASE_RETRY_AFTER_SECONDS,
@@ -30,7 +31,11 @@ from core import (
     settings,
 )
 from core.request_context import RequestIDLogFilter, RequestIDMiddleware
-from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
+from core.security import (
+    JsonBodyGuardMiddleware,
+    TrustedOriginMiddleware,
+    UploadGuardMiddleware,
+)
 from db import engine
 from db.database import verify_embedding_dimensions
 from schemas import HealthCheckResponse
@@ -185,6 +190,10 @@ async def lifespan(app: FastAPI):
         # before the engine is disposed, but never wait forever.
         await shutdown_cleanup_tasks(settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS)
         await checkpointer_manager.stop()
+        # Shielded chat settlements may outlive their streams; finish them
+        # (bounded by the same timeout) before the engine they write through
+        # is disposed.
+        await wait_for_pending_settles(settings.INGEST_SHUTDOWN_TIMEOUT_SECONDS)
         await engine.dispose()
 
         logger.info("Backend shutdown complete.")
@@ -293,6 +302,7 @@ app.add_exception_handler(socket.gaierror, _database_error_handler)
 # run before FastAPI parses the multipart body, but after the origin and CORS
 # middleware so their headers apply to its early 401/413 responses.
 app.add_middleware(UploadGuardMiddleware)
+app.add_middleware(JsonBodyGuardMiddleware)
 app.add_middleware(TrustedOriginMiddleware)
 app.add_middleware(
     CORSMiddleware,

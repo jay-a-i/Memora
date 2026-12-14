@@ -40,6 +40,18 @@ class FakeResult:
         return self
 
 
+def _credit_table_name(statement: Any) -> str | None:
+    """Table name when a statement targets a credit table, else None."""
+    table = getattr(statement, "table", None)
+    if table is not None:
+        return getattr(table, "name", None)
+    try:
+        entity = statement.column_descriptions[0].get("entity")
+    except Exception:
+        return None
+    return getattr(entity, "__tablename__", None)
+
+
 class FakeDB:
     """Records calls and delegates statements to a per-test handler."""
 
@@ -48,6 +60,9 @@ class FakeDB:
         handler: Callable[[Any], FakeResult] | None = None,
     ) -> None:
         self.handler = handler or (lambda stmt: FakeResult())
+        # Balance served for credit_accounts reads; generous by default so
+        # credit-gated endpoints pass unless a test opts into a low balance.
+        self.credit_balance: int = 10_000_000
         self.statements: list[Any] = []
         self.added: list[Any] = []
         self.added_all: list[list[Any]] = []
@@ -94,6 +109,16 @@ class FakeDB:
 
     async def execute(self, statement: Any, params: Any = None) -> FakeResult:
         self.statements.append(statement)
+        if _credit_table_name(statement) == "credit_accounts":
+            from sqlalchemy import Select
+
+            if isinstance(statement, Select):
+                # Some fakes name their balance attribute ``balance``.
+                balance = getattr(self, "balance", None)
+                return FakeResult([balance if isinstance(balance, int) else self.credit_balance])
+            result = FakeResult([1])
+            result.rowcount = 1
+            return result
         return self.handler(statement)
 
     async def get(self, model: Any, pk: Any) -> Any | None:

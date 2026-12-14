@@ -166,16 +166,21 @@ async def settle_usage(
     units: int,
     ref: str,
     meta: dict[str, Any] | None = None,
+    *,
+    write_zero_row: bool = False,
 ) -> int:
     """Charge up to ``units`` and return the amount actually charged.
 
     The charge is ``min(units, balance)``; the balance never goes negative.
     Idempotent on ``('usage', ref)``: a duplicate returns the earlier charge
-    and changes nothing. A zero-unit settle writes no row.
+    and changes nothing. A zero-unit settle writes no row unless
+    ``write_zero_row`` is set, which writes one zero-amount audit row (used
+    when a run's charge is waived: the balance is unchanged but the attempt
+    stays visible in the ledger).
     """
     if units < 0:
         raise ValueError("usage units cannot be negative")
-    if units == 0:
+    if units == 0 and not write_zero_row:
         return 0
 
     await ensure_account(db, user_id)

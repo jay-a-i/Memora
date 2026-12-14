@@ -68,6 +68,20 @@ async def _upload_one(session_factory, user, barrier):
         )
 
 
+async def _fund_user(session_factory, user_id) -> None:
+    """Give the user a balance above MIN_CREDIT_UNITS_TO_UPLOAD.
+
+    Uploads are credit-gated, so a fresh user with no credit account reads
+    as zero balance and every upload is a 402 before quota checks run.
+    """
+    from services.credits import grant
+
+    async with session_factory() as db:
+        await grant(
+            db, user_id, 1_000_000, "grant", f"test-upload-quota-grant:{user_id}"
+        )
+
+
 async def _run_parallel_uploads(session_factory, user_id, count):
     barrier = asyncio.Barrier(count)
     user = SimpleNamespace(id=user_id)
@@ -110,6 +124,7 @@ async def test_parallel_uploads_never_exceed_the_document_cap(
     monkeypatch.setattr(settings, "MAX_CONCURRENT_INGESTIONS_PER_USER", 100)
 
     user_id = await create_user(db_session)
+    await _fund_user(session_factory, user_id)
     results = await _run_parallel_uploads(session_factory, user_id, 6)
 
     successes = [result for result in results if not isinstance(result, BaseException)]
@@ -136,6 +151,7 @@ async def test_parallel_uploads_never_exceed_the_concurrent_ingestion_cap(
     monkeypatch.setattr(settings, "MAX_CONCURRENT_INGESTIONS_PER_USER", 2)
 
     user_id = await create_user(db_session)
+    await _fund_user(session_factory, user_id)
     results = await _run_parallel_uploads(session_factory, user_id, 6)
 
     successes = [result for result in results if not isinstance(result, BaseException)]
