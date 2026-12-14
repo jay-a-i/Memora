@@ -157,6 +157,7 @@ async def chat_stream(
 
     lock_transferred_to_stream = False
     run_slot_acquired = False
+    reserved_units_for_run = 0
 
     try:
         if not payload.messages or not payload.messages[-1].content.strip():
@@ -403,18 +404,23 @@ async def chat_stream(
 
         # A replay makes no model calls and is allowed even at zero balance.
         # Anything that will run the graph needs enough credit to start and a
-        # free per-user run slot before streaming begins.
+        # free per-user run slot before streaming begins. The run also
+        # reserves its budget (capped at what is actually available after
+        # other runs' reservations) so concurrent runs cannot both spend the
+        # same balance; the reservation is released with the run slot below.
         if replay_answer is None:
             await ensure_account(db_session, current_user.id)
             balance = await get_balance(db_session, current_user.id)
+            available = balance - run_limiter.reserved_for(current_user.id)
 
-            if balance < settings.MIN_CREDIT_UNITS_TO_START:
+            if available < settings.MIN_CREDIT_UNITS_TO_START:
                 return JSONResponse(
                     status_code=status.HTTP_402_PAYMENT_REQUIRED,
                     content={
                         "detail": "Insufficient credits",
                         "balance": credits_as_text(balance),
                         "balance_units": balance,
+                        "available_units": available,
                     },
                 )
 
@@ -430,6 +436,9 @@ async def chat_stream(
                 )
 
             run_slot_acquired = True
+            reserved_units_for_run = min(settings.MAX_TURN_CREDIT_UNITS, available)
+            run_limiter.reserve(current_user.id, reserved_units_for_run)
+            run_context.meter.budget_units = reserved_units_for_run
 
             # Claim last: a 402 or 429 rejection above must not leave an
             # unfinished turn behind. A 409 here releases the slot in the
@@ -455,6 +464,7 @@ async def chat_stream(
         await db_session.commit()
 
         async def sse_generator() -> AsyncGenerator[str, None]:
+            nonlocal reserved_units_for_run
             current_parts: list[str] = []
             collected_sources: list[dict] = (
                 list(checkpoint_sources) if resume_existing_run else []
@@ -737,6 +747,11 @@ async def chat_stream(
                     session_lock.release()
                     if run_slot_acquired:
                         run_limiter.release(current_user.id)
+                    if reserved_units_for_run:
+                        run_limiter.release_reservation(
+                            current_user.id, reserved_units_for_run
+                        )
+                        reserved_units_for_run = 0
 
         response = StreamingResponse(
             sse_generator(),
@@ -756,6 +771,9 @@ async def chat_stream(
             session_lock.release()
             if run_slot_acquired:
                 run_limiter.release(current_user.id)
+            if reserved_units_for_run:
+                run_limiter.release_reservation(current_user.id, reserved_units_for_run)
+                reserved_units_for_run = 0
 
 
 @router.post(

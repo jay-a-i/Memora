@@ -38,6 +38,11 @@ class UsageMeter:
     prompt_tokens: int = 0
     streamed_chars: int = 0
     active: bool = False
+    # Per-run budget reserved at the chat gate: the agent stops calling the
+    # model once recorded usage reaches it. ``None`` (directives constructed
+    # outside the endpoint, e.g. tests and scripts) falls back to the global
+    # MAX_TURN_CREDIT_UNITS cap in the agent node.
+    budget_units: int | None = None
 
     @property
     def total_units(self) -> int:
