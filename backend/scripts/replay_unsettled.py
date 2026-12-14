@@ -42,12 +42,14 @@ async def replay_unsettled_log(log_path: Path) -> dict[str, int]:
             record: dict = {}
             try:
                 record = json.loads(line)
+                meta = record.get("meta") or {}
                 await settle_usage(
                     db,
                     uuid.UUID(str(record["user_id"])),
                     int(record["units"]),
                     str(record["ref"]),
-                    record.get("meta") or {},
+                    meta,
+                    write_zero_row=meta.get("waived") == "empty_answer",
                 )
             except Exception as exc:  # keep the line for the next replay
                 summary["failed"] += 1

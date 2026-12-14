@@ -124,8 +124,18 @@ async def _settle_in_new_session(
             try:
                 async with AsyncSessionLocal() as settle_db:
                     charged = 0
-                    if units > 0:
-                        charged = await settle_usage(settle_db, user_id, units, ref, meta)
+                    # A waived (empty-answer) settle carries units=0 plus a
+                    # waived marker in meta; it still writes its audit row.
+                    write_zero_row = (meta or {}).get("waived") == "empty_answer"
+                    if units > 0 or write_zero_row:
+                        charged = await settle_usage(
+                            settle_db,
+                            user_id,
+                            units,
+                            ref,
+                            meta,
+                            write_zero_row=write_zero_row,
+                        )
                     balance = await get_balance(settle_db, user_id)
                 return charged, balance
             except Exception as exc:
@@ -551,6 +561,11 @@ async def chat_stream(
             run_id = uuid.uuid4()
             settlement: tuple[int, int] | None = None
             settle_done = False
+            # Set on the empty-answer path: that run is waived (see
+            # settle_once) because the client is told to retry the same
+            # turn_id, and charging both attempts would bill one logical
+            # turn twice.
+            empty_answer = False
 
             async def settle_once() -> tuple[int, int] | None:
                 """Settle this run once, on success or on any failure path."""
@@ -568,12 +583,21 @@ async def chat_stream(
                 if replay_answer is None and meter is not None:
                     units = meter.total_units
 
+                meta: dict[str, Any] = (
+                    {"usage": meter.breakdown()} if meter is not None else {}
+                )
+                if empty_answer:
+                    # Waived: settle zero units but keep the usage breakdown
+                    # in one audit row so the attempt stays reconcilable.
+                    units = 0
+                    meta = {"waived": "empty_answer", **meta}
+
                 try:
                     settlement = await _settle_shielded(
                         user_id=current_user.id,
                         units=units,
                         ref=f"{session_uuid}:{payload.turn_id}:{run_id}",
-                        meta={"usage": meter.breakdown()} if meter is not None else {},
+                        meta=meta,
                     )
                 except Exception:
                     # Already logged at ERROR with the run id and units by the
@@ -739,6 +763,7 @@ async def chat_stream(
                     answer = sanitize_tool_output("".join(current_parts))
 
                     if not answer.strip():
+                        empty_answer = True
                         await db_session.rollback()
 
                         yield _sse(

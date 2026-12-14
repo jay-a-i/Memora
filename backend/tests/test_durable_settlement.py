@@ -70,7 +70,7 @@ async def test_settle_retries_a_database_error_and_charges_once(
 ):
     attempts: list[str] = []
 
-    async def flaky_settle(_db, _user_id, units, ref, meta):
+    async def flaky_settle(_db, _user_id, units, ref, meta=None, **_kw):
         attempts.append(ref)
         if len(attempts) == 1:
             raise _db_error()
@@ -91,7 +91,7 @@ async def test_settle_writes_one_jsonl_line_after_all_attempts_fail(
 ):
     attempts: list[str] = []
 
-    async def always_down(_db, _user_id, units, ref, meta):
+    async def always_down(_db, _user_id, units, ref, meta=None, **_kw):
         attempts.append(ref)
         raise _db_error()
 
@@ -119,7 +119,7 @@ async def test_settle_does_not_retry_non_database_errors(
 ):
     attempts: list[str] = []
 
-    async def bad_argument(_db, _user_id, units, ref, meta):
+    async def bad_argument(_db, _user_id, units, ref, meta=None, **_kw):
         attempts.append(ref)
         raise ValueError("units cannot be negative")
 
@@ -143,7 +143,7 @@ async def test_the_unsettled_log_never_raises_into_the_stream(
         settings, "UNSETTLED_LOG_PATH", str(blocker / "logs" / "u.jsonl"), raising=False
     )
 
-    async def always_down(_db, _user_id, units, ref, meta):
+    async def always_down(_db, _user_id, units, ref, meta=None, **_kw):
         raise _db_error()
 
     _patch_settle_io(monkeypatch, always_down)
@@ -162,7 +162,7 @@ class FakeLedger:
         self.charged_refs: list[str] = []
         self.failing_refs = failing_refs or set()
 
-    async def settle(self, _db, _user_id, units, ref, meta=None):
+    async def settle(self, _db, _user_id, units, ref, meta=None, **_kw):
         if ref in self.failing_refs:
             raise _db_error()
         if ref not in self.charged_refs:
