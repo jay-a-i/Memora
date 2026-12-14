@@ -7,6 +7,7 @@ import { Button } from '../components/ui/Button';
 import { Notice } from '../components/ui/Notice';
 import { IconMenu, IconSidebar } from '../components/ui/Icon';
 import { useChat } from '../hooks/useChat';
+import { useCredits } from '../hooks/useCredits';
 import { useSessions } from '../hooks/useSessions';
 import { useDocuments } from '../hooks/useDocuments';
 import { useTheme } from '../hooks/useTheme';
@@ -32,6 +33,7 @@ export function ChatPage() {
   const sessions = useSessions();
   const documents = useDocuments();
   const { theme, setTheme } = useTheme();
+  const credits = useCredits();
 
   const { createSession, refresh: refreshSessions } = sessions;
   const { initialised, sessions: sessionList, restoreLastSession, rememberSession } = sessions;
@@ -63,7 +65,13 @@ export function ChatPage() {
       // Reordering the sidebar by recency is only correct after a turn lands.
       void refreshSessions();
     },
+    onUsage: (usage) => credits.applyBalance(usage.balance),
   });
+
+  // A 402 means the displayed balance is stale or the trial has run out.
+  useEffect(() => {
+    if (chat.error?.isInsufficientCredits) void credits.refresh();
+  }, [chat.error, credits.refresh]);
 
   /*
    * Restore the last conversation on a cold load. The id is also in the URL,
@@ -250,6 +258,18 @@ export function ChatPage() {
             </h1>
           </div>
 
+          <span
+            className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[11px] tabular-nums text-ink-soft"
+            title="Credit balance"
+            aria-label={
+              credits.balance === null
+                ? 'Credit balance loading'
+                : `Credit balance: ${credits.balance} credits`
+            }
+          >
+            {credits.balance ?? '—'} credits
+          </span>
+
           {(chat.sending || chat.preparing) && (
             <span
               className="shrink-0 pr-1 text-[11px] text-ink-muted"
@@ -279,8 +299,10 @@ export function ChatPage() {
                   ? 'Unable to connect'
                   : chat.error.isAuthError
                     ? 'Sign in again'
-                    : chat.error.isConflict
-                      ? 'Turn still in progress'
+                    : chat.error.isInsufficientCredits
+                      ? 'Not enough credits'
+                      : chat.error.isConflict
+                        ? 'Turn still in progress'
                       : chat.error.isValidationError
                         ? 'Invalid request'
                         : 'Request failed'

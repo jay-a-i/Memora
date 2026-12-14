@@ -176,4 +176,52 @@ describe('useChat stream outcomes', () => {
     expect(result.current.needsResume).toBe(false);
     expect(historyMock).toHaveBeenCalledTimes(2);
   });
+
+  it('reports insufficient credits clearly and returns the question to the composer', async () => {
+    streamMock.mockRejectedValue(new ApiError('Insufficient credits', 402));
+
+    const { result } = renderHook(useTestChat);
+    await flush();
+
+    await act(async () => {
+      await result.current.sendMessage('Hello');
+    });
+
+    expect(result.current.error?.isInsufficientCredits).toBe(true);
+    expect(result.current.error?.message.toLowerCase()).toContain('not enough credits');
+    expect(result.current.draft).toBe('Hello');
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.needsResume).toBe(false);
+    // The gate rejects before a turn is claimed, so no history resync is needed.
+    expect(historyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the done usage payload to onUsage', async () => {
+    const onUsage = vi.fn();
+    streamMock.mockImplementation(async (options) => {
+      options.onEvent({
+        type: 'done',
+        session_id: 'session-1',
+        usage: { credits_charged: '0.005', balance: '999.995' },
+      });
+    });
+
+    const { result } = renderHook(() =>
+      useChat({
+        sessionId: 'session-1',
+        ensureSession: vi.fn().mockResolvedValue('session-1'),
+        onUsage,
+      }),
+    );
+    await flush();
+
+    await act(async () => {
+      await result.current.sendMessage('Hello');
+    });
+
+    expect(onUsage).toHaveBeenCalledWith({
+      credits_charged: '0.005',
+      balance: '999.995',
+    });
+  });
 });

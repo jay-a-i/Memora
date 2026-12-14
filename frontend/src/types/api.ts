@@ -131,6 +131,42 @@ export interface HealthDto {
   version: string;
 }
 
+/** backend/schemas/billing_schemas.py: BalanceResponse */
+export interface BalanceDto {
+  balance_units: number;
+  /** Decimal string in user-facing credits; never parse this as a float. */
+  balance_credits: string;
+}
+
+/** backend/schemas/billing_schemas.py: LedgerEntryResponse */
+export interface LedgerEntryDto {
+  id: number;
+  kind: 'grant' | 'purchase' | 'usage' | 'refund' | 'adjustment';
+  amount_units: number;
+  amount_credits: string;
+  balance_after_units: number;
+  balance_after_credits: string;
+  summary: string;
+  created_at: string;
+}
+
+/** backend/schemas/billing_schemas.py: LedgerResponse */
+export interface LedgerPageDto {
+  entries: LedgerEntryDto[];
+  next_before_id: number | null;
+}
+
+/**
+ * backend/api/v1/endpoints/chat.py: `done.usage`
+ *
+ * Additive on the final done event. Both values are decimal strings so the
+ * browser never performs floating-point arithmetic on stored credit units.
+ */
+export interface CreditUsageDto {
+  credits_charged: string;
+  balance: string;
+}
+
 /**
  * Events emitted by POST /chat/stream.
  *
@@ -148,7 +184,7 @@ export type StreamEvent =
       label?: string;
     }
   | { type: 'tool_end'; name: string; call_id?: string; status?: string }
-  | { type: 'done'; session_id: string }
+  | { type: 'done'; session_id: string; usage?: CreditUsageDto }
   | { type: 'error'; message: string }
   | { type: 'sources'; sources: RetrievalSource[] };
 

@@ -174,11 +174,13 @@ Which command do I run?
 | --- | --- |
 | Empty database (no tables) | `alembic upgrade head` |
 | Existing database created from the pre-hardening `db/schema.sql` plus `001_add_ingestion_lease.sql` | `alembic stamp 0001_baseline` then `alembic upgrade head` |
-| Existing database created from the current `db/schema.sql` (it already contains the `0002` changes) | `alembic stamp head` |
+| Existing database created from the current `db/schema.sql` (it already contains the `0002` and `0003` changes) | `alembic stamp head` |
 
 The baseline runs `CREATE EXTENSION IF NOT EXISTS vector`. On a fresh database the migration role therefore needs permission to create the `vector` extension: a superuser, or a role with `CREATE` on the database while the extension is installed and available. Managed providers normally expose pgvector as an opt-in extension; enable it in their console or run the `CREATE EXTENSION` statement once as an administrator. If the extension already exists, the baseline is a no-op for it.
 
 `0002_file_type_token_index` adds the `chk_documents_file_type` check (`pdf`, `txt`, `md`, `docx` — matching `ALLOWED_EXTENSIONS` without dots) and the `idx_auth_tokens_user_id` index used by token purge and per-user lookups. Its revision id is deliberately 26 characters: `alembic_version.version_num` is `VARCHAR(32)`, so a longer id makes every upgrade fail. If an existing row has an unsupported `file_type`, the migration fails instead of silently keeping data the API cannot produce; correct those rows first.
+
+`0003_credits` adds `credit_accounts` and `credit_ledger`. `db/schema.sql` mirrors both tables, so a database created from the snapshot is stamped `head`; an existing database at `0002` upgrades normally.
 
 Useful checks:
 
@@ -208,6 +210,54 @@ The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chun
 
 - **No hidden reasoning controls are sent.** `agent/_loop.py` no longer passes `reasoning={"effort": "high", "summary": "auto"}` (or `reasoning_effort`). Those fields were introduced without a documented requirement and are not supported uniformly by OpenRouter models; they also change latency and token usage. `tests/test_llm_request.py` builds the actual chat request payload and asserts that neither key is present.
 - If reasoning controls are needed later, add an explicit, validated setting and document the supported models. Do not hard-code provider-specific fields in the graph module.
+- **One reply is capped by `MAX_OUTPUT_TOKENS_PER_CALL` (default `2048`, minimum `64`).** `ChatOpenAI` receives it as `max_tokens`; `langchain-openai` 1.8.6 serializes that as `max_completion_tokens`, which OpenRouter accepts. When the provider reports `finish_reason == "length"` on a final answer with no tool call, the stream appends `[Response cut off at the configured length limit.]` as a visible chunk. The stored assistant message ends with the same text, so replay matches the live turn. A length-limited tool call gets no notice; the graph handles the call normally.
+
+## Credits and billing
+
+Stored amounts are signed integer credit units (`BIGINT`), never floating point. At the default scale one unit is $0.000001 of provider spend before markup (`CREDIT_UNITS_PER_USD=1_000_000`), and one user-facing credit is 10,000 units, or $0.01 of charged value at `MARKUP=1`. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` entries are negative, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
+
+`POST /chat/stream` charges per model call from the `usage_metadata` returned while streaming is enabled, plus a flat `WEB_SEARCH_CREDIT_UNITS` per successful Tavily search. Reasoning tokens are included in the reported output count, and embeddings are not charged. A call that raises before any text is streamed is aborted without a charge. If it raises after text has been streamed, the turn settles an estimate from the prompt and streamed characters, just like a cancellation after text. A cancellation before any text is free because an unstarted stream usually means the provider did not bill it either. Before each model call the turn's recorded cost is checked against `MAX_TURN_CREDIT_UNITS`. A run that would start below `MIN_CREDIT_UNITS_TO_START` gets `402` with the current balance; an account already running `MAX_CONCURRENT_RUNS_PER_USER` turns gets `429`. Both gates run before the turn is claimed, so the question can be retried after a top-up or after a run finishes. Settlement happens exactly once per run, including client disconnects, in its own session; it clamps the balance at zero and writes no row when the charge is zero. The final `done` event carries additive `usage` with `credits_charged` and `balance` as decimal strings. Replaying a completed turn is free and emits no `usage`. Signup grants apply once on the unverified → verified transition and only when `SIGNUP_GRANT_UNITS > 0`; a grant failure is logged without failing verification.
+
+**Worst-case cost.** The turn cap is checked before a call, not during it, so a turn can end above `MAX_TURN_CREDIT_UNITS` by at most **one call**. A hard upper bound for one call is the full context window plus the full output cap, and one graph run can make at most `GRAPH_RECURSION_LIMIT` (30) model calls:
+
+```text
+one call = MAX_CONTEXT_TOKENS × input_per_mtok_usd
+         + MAX_OUTPUT_TOKENS_PER_CALL × output_per_mtok_usd   (× MARKUP)
+one turn = one call × GRAPH_RECURSION_LIMIT
+```
+
+`services/pricing.py` implements `worst_case_call_units()` and `worst_case_turn_units()`. Startup logs both bounds at INFO with their dollar equivalents; the values are deliberately pessimistic because most calls do not use the whole context window. The bound is a safety margin for balance checks, not a promise that spend stays under the turn cap.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `MODEL_PRICES` | required | JSON map of model id to `{"input_per_mtok_usd": "...", "output_per_mtok_usd": "..."}` decimal strings. The configured `LLM` must have an entry or startup fails. |
+| `CREDIT_UNITS_PER_USD` | `1000000` | Credit units equivalent to one US dollar of provider spend before markup (one unit = $0.000001). |
+| `CREDIT_UNITS_PER_CREDIT` | `10000` | Credit units in one user-facing credit: $0.01 at `MARKUP=1` (display conversion only). |
+| `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. Values below `1` log a startup warning because usage is sold below provider cost. |
+| `WEB_SEARCH_CREDIT_UNITS` | `10000` | Flat charge for one successful Tavily search: about $0.01 at `MARKUP=1`. Set it from the real Tavily price. |
+| `MAX_TURN_CREDIT_UNITS` | `250000` | Per-turn cap checked before each model call: about $0.25 at `MARKUP=1`. One final call can exceed it by at most one call's cost. |
+| `MIN_CREDIT_UNITS_TO_START` | `20000` | Minimum balance required to start a non-replay run: about $0.02 at `MARKUP=1`; below it the API returns `402`. |
+| `MAX_OUTPUT_TOKENS_PER_CALL` | `2048` | Hard cap on one model reply (`max_completion_tokens` on the wire), minimum `64`. Bounds how far the last call can overshoot the turn cap. |
+| `MAX_CONCURRENT_RUNS_PER_USER` | `2` | In-process per-user cap on simultaneous runs; above it the API returns `429`. |
+| `SIGNUP_GRANT_UNITS` | `0` | Opt-in trial grant applied on email verification. `0` disables it. |
+
+### Setting prices
+
+Prices are configuration, not database rows. Change them in `app.env` and restart; the ledger already written is never recalculated.
+
+1. **`MODEL_PRICES`** — open the model's page under <https://openrouter.ai/models>, read the current input and output price in USD per million tokens, and enter them for every model the app may call as decimal strings. Decimal strings avoid binary-float rounding. The configured `LLM` must have an entry or Settings fails at startup, so an unknown model can never silently bill zero. Re-check the prices whenever `LLM` changes; an entry for the old model does not price the new one. A fake example only — replace it with the real page values and do not copy these numbers:
+
+   ```text
+   MODEL_PRICES = {"example/fake-model": {"input_per_mtok_usd": "1.23", "output_per_mtok_usd": "4.56"}}
+   ```
+2. **`CREDIT_UNITS_PER_USD`** — units per dollar of provider spend. The default `1000000` makes one unit $0.000001. This value defines the unit scale: changing it changes the meaning of every stored balance and ledger amount, so it needs a migration and backfill, not just a restart.
+3. **`MARKUP`** — Decimal multiplier on token cost. Keep it at or above `1`; a lower value sells below provider cost and logs a startup warning. The flat web-search charge is not multiplied by `MARKUP`.
+4. **`WEB_SEARCH_CREDIT_UNITS`** — set from the real Tavily price per search. This is a flat charge, so a search costs the same regardless of the query length.
+5. **`MAX_TURN_CREDIT_UNITS`, `MIN_CREDIT_UNITS_TO_START`, `MAX_OUTPUT_TOKENS_PER_CALL`** — derive them from the dollar amounts you want at the configured scale. Startup logs the worst-case one-call and one-turn costs so a mismatch is visible before traffic arrives.
+
+After changing a price, query the provider's current rate rather than copying an old README value; the defaults in this repository are examples, not a price feed.
+
+**Repairing a failed signup grant.** Verification succeeds even when the opt-in trial grant fails, and the failure is logged at `ERROR` with the user id, the amount and the repair reference. Repair it with `POST /admin/credits/grant`, using the user id, the amount from the log and `idempotency_key` set to `signup:<user_id>`. The `(kind, ref)` ledger constraint makes the admin repair idempotent, so retrying it cannot grant twice. If you repair directly through `services.credits.grant` instead, use kind `grant` and the same ref `signup:<user_id>` so the key matches the original grant.
 
 ## Backend contract
 

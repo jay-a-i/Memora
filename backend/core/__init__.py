@@ -1,4 +1,4 @@
-from .config import settings
+from .config import GRAPH_RECURSION_LIMIT, settings
 from ._limiter import check_email_rate_limit, check_user_rate_limit, limiter
 from .db_errors import (
     AUTHENTICATION_FAILED,
@@ -25,6 +25,7 @@ __all__ = [
     "DATABASE_RETRY_AFTER_SECONDS",
     "DATABASE_UNAVAILABLE_MESSAGE",
     "EmbeddingError",
+    "GRAPH_RECURSION_LIMIT",
     "NON_RETRYABLE_CATEGORIES",
     "SafeError",
     "check_email_rate_limit",

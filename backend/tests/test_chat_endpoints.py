@@ -28,11 +28,12 @@ from tests.support import FakeCheckpointer, FakeDB, make_session, make_user
 class ChatDB(FakeDB):
     """Interprets the statements executed by the chat endpoints."""
 
-    def __init__(self, user) -> None:
+    def __init__(self, user, credit_balance: int = 1_000_000) -> None:
         super().__init__(self._route)
         self.user = user
         self.sessions: list[ChatSession] = []
         self.messages: list[ChatMessage] = []
+        self.credit_balance = credit_balance
 
     def add(self, obj: Any) -> None:
         super().add(obj)
@@ -60,6 +61,13 @@ class ChatDB(FakeDB):
 
         sql = str(statement).lower()
         params = statement.compile().params
+
+        # Credit account upsert and balance read. Settlement uses a separate
+        # real session in production; endpoint tests stub that helper.
+        if "credit_accounts" in sql:
+            if "insert" in sql or "update" in sql:
+                return FakeResult([])
+            return FakeResult([self.credit_balance])
 
         # List sessions (select from chat_sessions where user_id order by updated_at)
         if "from chat_sessions" in sql and "where" in sql and "user_id" in sql and "order by" in sql:
@@ -109,8 +117,8 @@ class ChatDB(FakeDB):
 
         # Find turn message (never the INSERT used to claim/store a turn)
         if "chat_messages" in sql and "turn_id" in sql and "insert" not in sql:
-            session_id = params.get("session_id")
-            turn_id = params.get("turn_id")
+            session_id = params.get("session_id") or params.get("session_id_1")
+            turn_id = params.get("turn_id") or params.get("turn_id_1")
             role = params.get("role_1") or params.get("role")
             for msg in self.messages:
                 if (
@@ -123,7 +131,7 @@ class ChatDB(FakeDB):
 
         # Find oldest unfinished user turn
         if "chat_messages" in sql and "assistant" in sql and "not exists" in sql:
-            session_id = params.get("session_id")
+            session_id = params.get("session_id") or params.get("session_id_1")
             for msg in self.messages:
                 if str(msg.session_id) == str(session_id) and msg.role == "user":
                     # Check if assistant response exists

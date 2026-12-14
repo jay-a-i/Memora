@@ -21,6 +21,7 @@ from sqlalchemy.engine import make_url
 from db.models.auth_token import AuthToken  # noqa: F401
 from db.models.base import Base
 from db.models.chat import ChatMessage, ChatSession  # noqa: F401
+from db.models.credit import CreditAccount, CreditLedger  # noqa: F401
 from db.models.document import Document, DocumentChunk  # noqa: F401
 from db.models.user import User, UserSession  # noqa: F401
 

@@ -22,6 +22,16 @@ from tests.test_chat_endpoints import ChatDB
 KEEPALIVE = ": keep-alive\n\n"
 
 
+@pytest.fixture(autouse=True)
+def settle_without_the_real_database(monkeypatch):
+    """These tests run the generator directly; settlement owns its own session."""
+
+    async def fake_settle(*, user_id, units, ref, meta):
+        return units, 1_000_000 - units
+
+    monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", fake_settle)
+
+
 class StubGraph:
     """A graph whose stream can be slow, fail, or wait forever."""
 
