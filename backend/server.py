@@ -31,7 +31,11 @@ from core import (
     settings,
 )
 from core.request_context import RequestIDLogFilter, RequestIDMiddleware
-from core.security import TrustedOriginMiddleware, UploadGuardMiddleware
+from core.security import (
+    JsonBodyGuardMiddleware,
+    TrustedOriginMiddleware,
+    UploadGuardMiddleware,
+)
 from db import engine
 from db.database import verify_embedding_dimensions
 from schemas import HealthCheckResponse
@@ -298,6 +302,7 @@ app.add_exception_handler(socket.gaierror, _database_error_handler)
 # run before FastAPI parses the multipart body, but after the origin and CORS
 # middleware so their headers apply to its early 401/413 responses.
 app.add_middleware(UploadGuardMiddleware)
+app.add_middleware(JsonBodyGuardMiddleware)
 app.add_middleware(TrustedOriginMiddleware)
 app.add_middleware(
     CORSMiddleware,

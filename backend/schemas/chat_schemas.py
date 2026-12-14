@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core import settings
+
 
 class MessageRole(str, Enum):
     USER = "user"
@@ -49,7 +51,9 @@ class ChatMessageSchema(BaseModel):
 
 class ChatRequestSchema(BaseModel):
     session_id: str
-    messages: list[ChatMessageInputSchema] = Field(min_length=1)
+    messages: list[ChatMessageInputSchema] = Field(
+        min_length=1, max_length=settings.CHAT_MAX_MESSAGES
+    )
 
     turn_id: str = Field(
         ...,

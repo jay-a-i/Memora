@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     # Applied by the pure-ASGI upload guard before any multipart body is read,
     # so even a fake session cookie cannot spend MAX_UPLOAD_BYTES per request.
     UPLOAD_IP_RATE_PER_MINUTE: int = Field(default=30, ge=1)
+    # Bound on the chat request's messages list. Only the last message is
+    # used, but the whole list is parsed first, so cap it at the schema.
+    CHAT_MAX_MESSAGES: int = Field(default=50, ge=1)
+    # Bound on every non-multipart request body, enforced by the pure-ASGI
+    # JSON body guard before parsing (Content-Length and streamed bytes).
+    MAX_JSON_BODY_BYTES: int = Field(default=1_048_576, ge=1)
     MAX_DOCUMENTS_PER_USER: int = Field(default=50, ge=1)
     MAX_CONCURRENT_INGESTIONS_PER_USER: int = Field(default=3, ge=1)
 
