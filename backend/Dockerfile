@@ -15,12 +15,14 @@ COPY . .
 
 ENV PATH="/backend/.venv/bin:$PATH"
 
-# Uploads live outside the application layer so they survive a container
-# restart and can be mounted as a named volume or host directory. The parent
-# directory must be writable by the unprivileged user below.
+# Uploads and logs live outside the application layer so they survive a
+# container restart and can be mounted as named volumes. The parent
+# directories must be writable by (and therefore owned by) the unprivileged
+# user below; a root-owned named volume would make LOG_FILE and the
+# unsettled-usage log unwritable at startup.
 RUN useradd --create-home --uid 1000 memora \
-    && mkdir -p /data/uploads \
-    && chown -R memora:memora /data/uploads
+    && mkdir -p /data/uploads /data/logs \
+    && chown -R memora:memora /data/uploads /data/logs
 
 USER memora
 
