@@ -1,0 +1,12 @@
+[Unit]
+Description=Memora nightly PostgreSQL backup (pg_dump via Compose)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/memora/deploy/backup.sh
+User=deploy
+
+[Install]
+WantedBy=multi-user.target
