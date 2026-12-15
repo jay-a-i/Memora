@@ -53,6 +53,48 @@ async def check_health(response: Response) -> HealthCheckResponse:
     return await build_readiness(response)
 
 
+async def _check_redis() -> bool:
+    """True when Redis answers PING quickly; holds no client open."""
+    try:
+        import redis.asyncio as aioredis
+
+        client = aioredis.from_url(
+            settings.REDIS_URL,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        try:
+            return bool(await client.ping())
+        finally:
+            await client.aclose()
+    except Exception:
+        return False
+
+
+@router.get(
+    "",
+    summary="Unauthenticated readiness probe (database + Redis)",
+)
+async def check_health_status(response: Response) -> dict[str, str]:
+    """Deployment health contract: 200 {"status": "ok"} or 503.
+
+    Deliberately minimal: no versions, paths or driver detail for
+    unauthenticated callers, and no auth, rate-limit or credit dependency,
+    so external monitors and container healthchecks can poll it freely.
+    Success needs both PostgreSQL (SELECT 1) and Redis (PING) answering;
+    the older detailed probes above stay for operator use.
+    """
+    db_ok = (await check_db_health()).get("status") == "healthy"
+    redis_ok = await _check_redis()
+    if db_ok and redis_ok:
+        return {"status": "ok"}
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    logger.warning(
+        "Health check failed: database_ok=%s redis_ok=%s", db_ok, redis_ok
+    )
+    return {"status": "error"}
+
+
 @router.get("/live", summary="Process liveness")
 async def check_liveness() -> dict[str, str]:
     return liveness_payload()
