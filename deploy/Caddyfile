@@ -1,0 +1,51 @@
+# Public edge for the API. Caddy terminates TLS (automatic HTTPS for a
+# public DNS name), so the api.<DOMAIN> A record must point at this VM and
+# ports 80/443 must be reachable for ACME validation and renewal.
+#
+# DOMAIN comes from the compose environment (deploy/.env.production).
+
+api.{$DOMAIN} {
+	# 26,279,936 bytes of allowance (MAX_UPLOAD_BYTES 25 MiB +
+	# 64 KiB multipart overhead in core/security.py) rounded up with
+	# framing headroom. Keep in step if MAX_UPLOAD_BYTES changes; the
+	# backend hard-caps uploads well below this regardless.
+	request_body {
+		max_size 27MB
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
+	reverse_proxy backend:8000 {
+		# No buffering: SSE frames and keep-alive comments reach the
+		# browser the moment the backend writes them.
+		flush_interval -1
+
+		transport http {
+			dial_timeout 5s
+			# Generous: a chat turn's first byte can legitimately take
+			# a while while tools run (the app's own keep-alive
+			# comments start once streaming begins).
+			response_header_timeout 120s
+		}
+
+		# Caddy sets X-Forwarded-For / X-Forwarded-Proto /
+		# X-Forwarded-Host by default. The backend trusts them only
+		# from the edge network CIDR (FORWARDED_ALLOW_IPS in
+		# deploy/.env.production), which is what makes the per-IP
+		# upload limiter see the real client instead of this proxy.
+	}
+
+	log {
+		output stderr
+		format json
+	}
+}
+
+# Every other hostname on port 80 gets a plain 404 instead of the API.
+:80 {
+	respond "Not found" 404
+}
