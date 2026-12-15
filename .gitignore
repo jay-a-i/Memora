@@ -27,6 +27,9 @@ TestDocs
 #PDF, DOCX, txt Files to test application's feature    
 
 
+# Production deploy secrets (the .example template stays committed)
+deploy/.env.production
+
 #Agent related
 AGENT.md
 PROMPT.md       
