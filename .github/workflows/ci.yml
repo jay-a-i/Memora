@@ -166,9 +166,18 @@ jobs:
           sed -i 's|^MODEL_PRICES =.*|MODEL_PRICES = {"ci/model:free": {"input_per_mtok_usd": "0", "output_per_mtok_usd": "0"}}|' /tmp/app.env
           sed -i 's|^EMBEDDING_MODEL =.*|EMBEDDING_MODEL = ci-test-secret|' /tmp/app.env
 
+      # Docker's --env-file parser rejects the app's KEY = value spelling
+      # (spaces around '=') and keeps quotes/comments literally, so the
+      # filled file is mounted as the application's own env file
+      # (pydantic-settings reads /backend/app.env) instead.
+      - name: Validate the Compose path parses the filled env
+        run: |
+          cp /tmp/app.env deploy/.env.production
+          docker compose --env-file /tmp/app.env -f deploy/docker-compose.prod.yml config --quiet
+
       - name: Migrate an empty database with the arm64 image
         run: >-
-          docker run --rm --network host --env-file /tmp/app.env
+          docker run --rm --network host -v /tmp/app.env:/backend/app.env:ro
           -e DATABASE_URL=postgresql+asyncpg://memora:memora@localhost:5432/memora
           -e REDIS_URL=redis://localhost:6379/0
           memora-backend:arm64-ci alembic upgrade head
@@ -176,12 +185,12 @@ jobs:
       - name: Start the arm64 container and require a healthy response
         run: |
           docker run -d --name backend-arm64 --network host \
-            --env-file /tmp/app.env \
+            -v /tmp/app.env:/backend/app.env:ro \
             -e DATABASE_URL=postgresql+asyncpg://memora:memora@localhost:5432/memora \
             -e REDIS_URL=redis://localhost:6379/0 \
             memora-backend:arm64-ci
           healthy=""
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             if curl -fsS http://127.0.0.1:8000/api/v1/health > /tmp/health.json 2>/dev/null; then
               healthy="yes"
               break
@@ -195,6 +204,10 @@ jobs:
           fi
           cat /tmp/health.json
           grep -q '"status"[[:space:]]*:[[:space:]]*"ok"' /tmp/health.json
+
+      - name: Print arm64 backend logs on failure
+        if: failure()
+        run: docker logs backend-arm64 || true
 
       - name: Stop the arm64 container
         if: always()

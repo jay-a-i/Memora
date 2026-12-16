@@ -146,7 +146,11 @@ chmod 600 deploy/.env.production
 Fill `deploy/.env.production` (it is git-ignored; never commit it):
 
 - Replace **every `change_me...`** with a real value. Generate strong
-  passwords with e.g. `openssl rand -hex 32`. `POSTGRES_PASSWORD` and the
+  passwords with e.g. `openssl rand -hex 24`. **`POSTGRES_PASSWORD` and
+  `REDIS_PASSWORD` must contain only letters and digits** — Compose
+  inserts them into `DATABASE_URL`/`REDIS_URL`, so symbols would corrupt
+  the URL (`deploy.sh` checks this and fails with a clear message).
+  `POSTGRES_PASSWORD` and the
   password inside `DATABASE_URL` must match each other (compose also
   builds `DATABASE_URL` from `POSTGRES_PASSWORD`, so keep them the same),
   likewise `REDIS_PASSWORD` / `REDIS_URL`.

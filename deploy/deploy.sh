@@ -18,6 +18,22 @@ log() { printf '%s [deploy] %s\n' "$(date '+%F %T')" "$*"; }
 
 [[ -f "${ENV_FILE}" ]] || { log "ERROR: env file not found: ${ENV_FILE}"; exit 1; }
 
+# POSTGRES_PASSWORD / REDIS_PASSWORD are interpolated into DATABASE_URL /
+# REDIS_URL by Compose, so they must be letters/digits only — any other
+# character would corrupt the URL. Fail early with a clear message rather
+# than with an opaque connection error after the stack is half-updated.
+read_env_value() {
+  grep -E "^$1[[:space:]]*=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' || true
+}
+for var in POSTGRES_PASSWORD REDIS_PASSWORD; do
+  value="$(read_env_value "${var}")"
+  if [[ ! "${value}" =~ ^[A-Za-z0-9]+$ ]]; then
+    log "ERROR: ${var} in ${ENV_FILE} must contain only letters and digits (it is inserted into a URL); generate one with: openssl rand -hex 24"
+    exit 1
+  fi
+done
+
 compose() {
   docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" "$@"
 }
