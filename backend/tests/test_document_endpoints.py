@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -197,8 +197,9 @@ class TestDocumentList:
         doc1.updated_at = base_time
         # Create doc2 with newer timestamp
         doc2 = self._make_doc(verified_user.id, "b.txt", "txt", "PROCESSING")
-        doc2.created_at = base_time.replace(second=base_time.second + 1)
-        doc2.updated_at = base_time.replace(second=base_time.second + 1)
+        # timedelta, not second+1: at wall-clock second 59 replace() raises.
+        doc2.created_at = base_time + timedelta(seconds=1)
+        doc2.updated_at = base_time + timedelta(seconds=1)
         db.add(doc1)
         db.add(doc2)
         await db.commit()

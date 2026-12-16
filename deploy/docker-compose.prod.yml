@@ -1,0 +1,186 @@
+# Production stack for a single small VM (see deploy/README.md).
+#
+#   Internet -> caddy (80/443 only) -> backend:8000 -> postgres / redis
+#
+# postgres and redis live on an internal-only network and publish no ports.
+# Run with the filled-in production env file:
+#
+#   docker compose --env-file deploy/.env.production \
+#     -f deploy/docker-compose.prod.yml up -d --build
+#
+# Secrets and the public domain come from that env file (git-ignored);
+# only .env.production.example with change_me placeholders is committed.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Settings every backend-shaped service (api + one-shot migrate) needs.
+x-backend-env: &backend-env
+  env_file:
+    - .env.production
+  environment:
+    # Built from the same passwords the data services use, so the three
+    # files can never drift apart. The env_file copies are overridden here.
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-memora}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-memora}
+    REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    UPLOAD_DIR: /data/uploads
+    UNSETTLED_LOG_PATH: /data/logs/unsettled_usage.jsonl
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in deploy/.env.production}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      # The admin API on localhost answers while Caddy is configured; this
+      # busbox wget ships in the alpine image.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  migrate:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: memora-backend:prod
+    logging: *default-logging
+    mem_limit: 1g
+    # One-shot: apply migrations, then exit. The backend starts only after
+    # this succeeds. Works on an empty database (0001 creates pgvector's
+    # extension and all tables).
+    command: ["alembic", "upgrade", "head"]
+    <<: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: memora-backend:prod
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 2g
+    # Streams in flight plus shielded credit settlement need longer than
+    # the 10-30s defaults to drain; uvicorn's graceful timeout follows
+    # INGEST_SHUTDOWN_TIMEOUT_SECONDS in the env file (30s in production).
+    stop_grace_period: 45s
+    <<: *backend-env
+    volumes:
+      - uploads:/data/uploads
+      - logs:/data/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - edge
+      - data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 3g
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-memora}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-memora}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-memora} -d $${POSTGRES_DB:-memora}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 768m
+    # noeviction is load-bearing: rate-limit keys must never be evicted to
+    # make room, because eviction would silently disable a limiter. When
+    # memory fills, writes fail and the API returns its documented 503
+    # instead of running unlimited. Rate-limit state is disposable, so
+    # persistence (AOF and RDB snapshots) stays off.
+    command: >
+      redis-server
+      --requirepass "${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/.env.production}"
+      --appendonly no
+      --save ""
+      --maxmemory "${REDIS_MAXMEMORY:-256mb}"
+      --maxmemory-policy noeviction
+    environment:
+      # Only so the healthcheck shell can authenticate; the server itself
+      # receives the password through its command line above.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/.env.production}
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+volumes:
+  pgdata:
+  uploads:
+  logs:
+  caddy_data:
+  caddy_config:
+
+networks:
+  # Caddy <-> backend only. The subnet is pinned so FORWARDED_ALLOW_IPS in
+  # the production env file can trust exactly this network's proxy.
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+  # Backend <-> postgres/redis/migrate. Internal: no outbound route, no
+  # published ports; the data services are unreachable from the internet.
+  data:
+    driver: bridge
+    internal: true

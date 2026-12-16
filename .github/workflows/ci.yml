@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege: every job only reads the checked-out sources.
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -100,3 +104,111 @@ jobs:
 
       - name: Run integration tests
         run: uv run pytest -m integration -q
+
+  # Production runs on an arm64 VM (Oracle Always Free Ampere A1). Build the
+  # backend image for linux/arm64 under QEMU, migrate an empty database
+  # with it, then boot it on the test services with a filled-in copy of
+  # the production env example and require the health endpoint to answer.
+  # New actions in this job are pinned to release commit SHAs.
+  docker-arm64:
+    name: Build backend image (linux/arm64) and smoke-test it
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: memora
+          POSTGRES_PASSWORD: memora
+          POSTGRES_DB: memora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U memora -d memora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build linux/arm64 image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          platforms: linux/arm64
+          load: true
+          tags: memora-backend:arm64-ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Prepare a filled production env from the example
+        run: |
+          cp deploy/.env.production.example /tmp/app.env
+          sed -i 's/change_me\.\.\./ci-test-secret/g' /tmp/app.env
+          # A :free model id keeps the production zero-price guard
+          # satisfied for CI while the LLM is never actually called.
+          sed -i 's|^LLM =.*|LLM = ci/model:free|' /tmp/app.env
+          sed -i 's|^MODEL_PRICES =.*|MODEL_PRICES = {"ci/model:free": {"input_per_mtok_usd": "0", "output_per_mtok_usd": "0"}}|' /tmp/app.env
+          sed -i 's|^EMBEDDING_MODEL =.*|EMBEDDING_MODEL = ci-test-secret|' /tmp/app.env
+
+      # Docker's --env-file parser rejects the app's KEY = value spelling
+      # (spaces around '=') and keeps quotes/comments literally, so the
+      # filled file is mounted as the application's own env file
+      # (pydantic-settings reads /backend/app.env) instead.
+      - name: Validate the Compose path parses the filled env
+        run: |
+          cp /tmp/app.env deploy/.env.production
+          docker compose --env-file /tmp/app.env -f deploy/docker-compose.prod.yml config --quiet
+
+      - name: Migrate an empty database with the arm64 image
+        run: >-
+          docker run --rm --network host -v /tmp/app.env:/backend/app.env:ro
+          -e DATABASE_URL=postgresql+asyncpg://memora:memora@localhost:5432/memora
+          -e REDIS_URL=redis://localhost:6379/0
+          memora-backend:arm64-ci alembic upgrade head
+
+      - name: Start the arm64 container and require a healthy response
+        run: |
+          docker run -d --name backend-arm64 --network host \
+            -v /tmp/app.env:/backend/app.env:ro \
+            -e DATABASE_URL=postgresql+asyncpg://memora:memora@localhost:5432/memora \
+            -e REDIS_URL=redis://localhost:6379/0 \
+            memora-backend:arm64-ci
+          healthy=""
+          for attempt in $(seq 1 150); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health > /tmp/health.json 2>/dev/null; then
+              healthy="yes"
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$healthy" ]; then
+            echo "arm64 backend never became healthy; container logs:"
+            docker logs backend-arm64
+            exit 1
+          fi
+          cat /tmp/health.json
+          grep -q '"status"[[:space:]]*:[[:space:]]*"ok"' /tmp/health.json
+
+      - name: Print arm64 backend logs on failure
+        if: failure()
+        run: docker logs backend-arm64 || true
+
+      - name: Stop the arm64 container
+        if: always()
+        run: docker rm -f backend-arm64 || true

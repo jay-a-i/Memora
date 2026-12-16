@@ -1,0 +1,8 @@
+# Security headers for every Pages response. No Content-Security-Policy:
+# adding one safely requires testing the built app in a browser (the API
+# origin would have to be named in connect-src from the build env), so it
+# is deliberately left for a future change.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY

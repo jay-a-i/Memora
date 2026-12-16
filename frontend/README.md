@@ -88,6 +88,38 @@ notice offers the existing resend action instead of redirecting, so a missing
 mail cannot create a navigation loop. `ApiError` keeps that code alongside the
 human-readable message.
 
+## Production deployment (Cloudflare Pages)
+
+The static build is served by Cloudflare Pages at `https://app.<DOMAIN>`
+while the API runs on the VM at `https://api.<DOMAIN>` (same registrable
+domain, so the session cookie is same-site). Pages project settings:
+
+| Setting | Value |
+| --- | --- |
+| Root directory | `frontend` |
+| Build command | `npm ci && npm run build` |
+| Build output directory | `dist` |
+| Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Pages project defaults otherwise) |
+| `VITE_API_BASE_URL` | `https://api.<DOMAIN>/api/v1` |
+
+`VITE_API_BASE_URL` is read **at build time** and baked into the bundle:
+changing the API domain means changing the variable and rebuilding, not
+just editing a served config file. `public/_redirects` provides the SPA
+fallback (`/* /index.html 200`) and `public/_headers` sets
+`X-Content-Type-Options: nosniff`, `Referrer-Policy:
+strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
+response. No Content-Security-Policy is set yet: adding one safely
+requires testing the built app in a browser, with `connect-src` naming
+the API origin from the build environment.
+
+Backend settings that make the two-subdomain shape work (all in
+`deploy/.env.production`): `FRONTEND_URL=https://app.<DOMAIN>`,
+`CORS_ORIGINS=["https://app.<DOMAIN>"]`, `COOKIE_SECURE=true`. The
+session cookie itself is `HttpOnly`, `SameSite=Lax` and host-only (no
+`Domain` attribute — it belongs to the API subdomain alone); there is no
+cookie-domain setting to configure. `backend/tests/test_prod_origins.py`
+proves this exact origin/cookie behaviour.
+
 ## Backend contract
 
 Everything the app knows about the API lives in `src/api/` and `src/types/api.ts`,
