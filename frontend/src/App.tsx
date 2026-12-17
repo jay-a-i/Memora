@@ -32,6 +32,11 @@ const ResetPasswordPage = lazy(() =>
     default: module.ResetPasswordPage,
   })),
 );
+const PricingPage = lazy(() =>
+  import('./pages/PricingPage').then((module) => ({
+    default: module.PricingPage,
+  })),
+);
 
 /**
  * Routing.
@@ -154,6 +159,8 @@ export function App() {
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        {/* Public pricing page: no session required. */}
+        <Route path="/pricing" element={<PricingPage />} />
         <Route
           path="/c/:sessionId"
           element={

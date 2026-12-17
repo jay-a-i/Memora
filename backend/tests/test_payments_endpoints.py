@@ -1037,6 +1037,18 @@ def test_purchase_and_reversal_ledger_summaries_are_readable_and_safe():
     assert summary == "Purchased Starter pack"
     assert "internal-order-id" not in summary
 
+    bare_name = CreditLedger(
+        id=4,
+        user_id=uuid.uuid4(),
+        kind="purchase",
+        amount=50_000,
+        balance_after=50_000,
+        ref="pay_2",
+        meta_={"reason": "Starter purchase"},
+        created_at=datetime.now(UTC),
+    )
+    assert billing_endpoints._ledger_summary(bare_name) == "Purchased Starter pack"
+
     reversal = CreditLedger(
         id=2,
         user_id=uuid.uuid4(),

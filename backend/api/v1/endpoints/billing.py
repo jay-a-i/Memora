@@ -75,6 +75,10 @@ def _ledger_summary(entry: CreditLedger) -> str:
             text = reason.strip()
             if text.endswith(" purchase") and len(text) > len(" purchase"):
                 pack_name = text[: -len(" purchase")]
+                # Readable regardless of whether the configured pack name
+                # already carries a "pack" suffix.
+                if not pack_name.lower().endswith("pack"):
+                    pack_name = f"{pack_name} pack"
                 return f"Purchased {pack_name}"[:_SUMMARY_MAX_CHARS]
 
     if entry.kind == "reversal":

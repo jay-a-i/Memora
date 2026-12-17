@@ -59,6 +59,14 @@ export function SignupPage() {
           <Link to="/login" className="font-medium text-ink underline underline-offset-2">
             Sign in
           </Link>
+          <span className="mt-2 block">
+            <Link
+              to="/pricing"
+              className="text-[11px] font-medium text-ink-muted underline-offset-2 hover:text-ink hover:underline"
+            >
+              Pricing
+            </Link>
+          </span>
         </>
       }
     >
