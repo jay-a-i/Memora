@@ -1,0 +1,13 @@
+[Unit]
+Description=Hourly Memora payment reconciliation (missed webhook safety net)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+# Catch up on the next boot if the VM was off; a missed hour should not leave
+# paid orders unfulfilled longer than necessary.
+Persistent=true
+Unit=app-reconcile.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Memora payment reconciliation (missed webhook safety net)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/memora/deploy/reconcile.sh
+User=deploy
+
+[Install]
+WantedBy=multi-user.target

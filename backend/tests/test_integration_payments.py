@@ -13,16 +13,18 @@ import logging
 import os
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
+import scripts.reconcile_payments as reconcile
 from api.v1.endpoints import payments as payments_endpoints
 from core import settings
 from core.config import CreditPack
@@ -190,7 +192,7 @@ class FakeProvider:
         return self.fetch_result
 
     async def fetch_order_payments(self, provider_order_id):
-        return []
+        return list(getattr(self, "order_payments", {}).get(provider_order_id, []))
 
     def parse_webhook(self, raw_body, headers):
         raise AssertionError("real provider used for webhook tests")
@@ -971,3 +973,132 @@ async def test_concurrent_verify_and_webhook_race_grants_exactly_once(
         ).scalar_one()
         assert order.status == "paid"
         assert order.provider_payment_id == "pay_race_1"
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation script (item 4)
+# ---------------------------------------------------------------------------
+
+
+async def test_reconcile_payments_fulfils_only_aged_open_captured_orders_and_is_safe_to_repeat(
+    db_session,
+):
+    user = await create_user_row(db_session, "reconcile")
+    user_id = user.id
+    setup_provider = FakeProvider()
+
+    old_captured = await _checkout(db_session, user, setup_provider)
+    fresh_captured = await _checkout(db_session, user, setup_provider)
+    old_placeholder = await _checkout(db_session, user, setup_provider)
+    ancient_captured = await _checkout(db_session, user, setup_provider)
+    old_unpaid = await _checkout(db_session, user, setup_provider)
+
+    now = datetime.now(UTC)
+    old_time = now - timedelta(minutes=20)
+    fresh_time = now - timedelta(minutes=2)
+    ancient_time = now - timedelta(days=8)
+    updates = [
+        (old_captured.order_id, old_time, None),
+        (fresh_captured.order_id, fresh_time, None),
+        (
+            old_placeholder.order_id,
+            old_time,
+            f"{fulfilment.PENDING_PROVIDER_ORDER_PREFIX}{uuid.uuid4()}",
+        ),
+        (ancient_captured.order_id, ancient_time, None),
+        (old_unpaid.order_id, old_time, None),
+    ]
+    for order_id, created_at, provider_order_id in updates:
+        values = {"created_at": created_at, "updated_at": created_at}
+        if provider_order_id is not None:
+            values["provider_order_id"] = provider_order_id
+        await db_session.execute(
+            update(PaymentOrder)
+            .where(PaymentOrder.id == order_id)
+            .values(**values)
+        )
+    await db_session.commit()
+    db_session.expire_all()
+
+    def _captured(order_id: uuid.UUID, provider_order_id: str, payment_id: str):
+        return ProviderPayment(
+            provider_payment_id=payment_id,
+            provider_order_id=provider_order_id,
+            amount_paise=50_000,
+            currency="INR",
+            status="captured",
+        )
+
+    provider = FakeProvider()
+    provider.order_payments = {
+        old_captured.provider_order_id: [
+            _captured(
+                old_captured.order_id,
+                old_captured.provider_order_id,
+                "pay_reconcile_old",
+            )
+        ],
+        fresh_captured.provider_order_id: [
+            _captured(
+                fresh_captured.order_id,
+                fresh_captured.provider_order_id,
+                "pay_reconcile_fresh",
+            )
+        ],
+        ancient_captured.provider_order_id: [
+            _captured(
+                ancient_captured.order_id,
+                ancient_captured.provider_order_id,
+                "pay_reconcile_ancient",
+            )
+        ],
+    }
+
+    first = await reconcile.reconcile_open_orders(
+        db_session, provider, min_age_minutes=10
+    )
+    assert first == {
+        "scanned": 3,
+        "fulfilled": 1,
+        "no_payment": 1,
+        "refused": 0,
+        "skipped_placeholder": 1,
+        "skipped_provider": 0,
+        "errors": 0,
+    }
+
+    db_session.expire_all()
+
+    async def status(order_id: uuid.UUID) -> str:
+        row = (
+            await db_session.execute(
+                select(PaymentOrder).where(PaymentOrder.id == order_id)
+            )
+        ).scalar_one()
+        value = row.status
+        db_session.expire_all()
+        return value
+
+    assert await status(old_captured.order_id) == "paid"
+    assert await status(fresh_captured.order_id) == "created"
+    assert await status(old_placeholder.order_id) == "created"
+    assert await status(ancient_captured.order_id) == "created"
+    assert await status(old_unpaid.order_id) == "created"
+    assert await get_balance(db_session, user_id) == 50_000
+    rows = await _ledger_rows(db_session, user_id)
+    assert [row.kind for row in rows] == ["purchase"]
+    assert rows[0].ref == "pay_reconcile_old"
+
+    # Safe to repeat: the fulfilled order is no longer open, and nothing is
+    # granted twice.
+    second = await reconcile.reconcile_open_orders(
+        db_session, provider, min_age_minutes=10
+    )
+    assert second["scanned"] == 2
+    assert second["fulfilled"] == 0
+    assert second["no_payment"] == 1
+    assert second["skipped_placeholder"] == 1
+    assert await get_balance(db_session, user_id) == 50_000
+    assert len(await _ledger_rows(db_session, user_id)) == 1
+    assert await status(fresh_captured.order_id) == "created"
+    assert await status(ancient_captured.order_id) == "created"
