@@ -11,7 +11,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-CreditLedgerKind = Literal["grant", "purchase", "usage", "refund", "adjustment"]
+CreditLedgerKind = Literal[
+    "grant", "purchase", "usage", "refund", "adjustment", "reversal"
+]
 
 
 class BalanceResponse(BaseModel):

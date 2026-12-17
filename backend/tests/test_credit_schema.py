@@ -25,7 +25,14 @@ def _scripts() -> ScriptDirectory:
 
 
 def test_credit_models_are_exported_with_the_documented_columns():
-    assert CREDIT_LEDGER_KINDS == ("grant", "purchase", "usage", "refund", "adjustment")
+    assert CREDIT_LEDGER_KINDS == (
+        "grant",
+        "purchase",
+        "usage",
+        "refund",
+        "adjustment",
+        "reversal",
+    )
     assert set(CreditAccount.__table__.columns.keys()) == {"user_id", "balance", "updated_at"}
     assert set(CreditLedger.__table__.columns.keys()) == {
         "id",
@@ -42,9 +49,11 @@ def test_credit_models_are_exported_with_the_documented_columns():
 
 def test_credit_tables_are_in_the_migration_head_chain():
     scripts = _scripts()
-    assert [revision.revision for revision in scripts.walk_revisions()][0] == "0003_credits"
-    revision = scripts.get_revision("0003_credits")
-    assert revision.down_revision == "0002_file_type_token_index"
+    assert [revision.revision for revision in scripts.walk_revisions()][0] == "0004_payments"
+    revision = scripts.get_revision("0004_payments")
+    assert revision.down_revision == "0003_credits"
+    credits = scripts.get_revision("0003_credits")
+    assert credits.down_revision == "0002_file_type_token_index"
 
 
 def test_schema_sql_contains_the_same_credit_objects():
@@ -55,6 +64,8 @@ def test_schema_sql_contains_the_same_credit_objects():
         "chk_credit_accounts_balance",
         "chk_credit_ledger_kind",
         "chk_credit_ledger_amount_sign",
+        "'adjustment', 'reversal'",
+        "(kind IN ('usage', 'reversal') AND amount <= 0)",
         "uq_credit_ledger_kind_ref",
         "idx_credit_ledger_user_id_desc",
     ):
@@ -64,7 +75,13 @@ def test_schema_sql_contains_the_same_credit_objects():
 def test_ledger_defines_the_kind_unique_and_sign_constraints():
     table = CreditLedger.__table__
     names = {constraint.name for constraint in table.constraints}
-    assert isinstance(next(c for c in table.constraints if c.name == "chk_credit_ledger_kind"), CheckConstraint)
+    kind_check = next(c for c in table.constraints if c.name == "chk_credit_ledger_kind")
+    sign_check = next(c for c in table.constraints if c.name == "chk_credit_ledger_amount_sign")
+    assert isinstance(kind_check, CheckConstraint)
+    assert isinstance(sign_check, CheckConstraint)
+    assert "reversal" in str(kind_check.sqltext)
+    assert "reversal" in str(sign_check.sqltext)
+    assert "amount <= 0" in str(sign_check.sqltext)
     assert "chk_credit_ledger_amount_sign" in names
     assert any(isinstance(c, UniqueConstraint) and c.name == "uq_credit_ledger_kind_ref" for c in table.constraints)
     assert "idx_credit_ledger_user_id_desc" in {index.name for index in table.indexes}

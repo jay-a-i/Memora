@@ -12,6 +12,7 @@ The unique ``(kind, ref)`` constraint is the final backstop.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -23,8 +24,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core import settings
 from db import CreditAccount, CreditLedger
 
-# Kinds that add value. ``usage`` is written only by ``settle_usage``.
+logger = logging.getLogger(__name__)
+
+# Kinds that add value. ``usage`` is written only by ``settle_usage`` and
+# ``reversal`` only by ``reverse_purchase``; neither belongs here.
 GRANT_KINDS = frozenset({"grant", "purchase", "refund", "adjustment"})
+
+
+def _entry_shortfall(entry: CreditLedger) -> int:
+    meta = entry.meta_ if isinstance(entry.meta_, dict) else {}
+    value = meta.get("shortfall_units", 0)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return 0
 
 
 def credits_as_text(units: int) -> str:
@@ -215,3 +227,77 @@ async def settle_usage(
         await _set_balance(db, user_id, new_balance)
     await db.commit()
     return charged
+
+
+async def reverse_purchase(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    units: int,
+    ref: str,
+    meta: dict[str, Any] | None = None,
+) -> tuple[CreditLedger, int]:
+    """Reverse up to ``units`` of purchased credits, recording any shortfall.
+
+    Deducts ``min(units, current balance)`` because the account CHECK forbids
+    a negative balance. Idempotent on ``('reversal', ref)``: a duplicate
+    returns the earlier entry and its recorded shortfall and changes nothing.
+
+    Returns ``(entry, shortfall)`` where ``shortfall = units - deducted`` and
+    is stored under ``meta["shortfall_units"]``. Callers that own an order
+    record the shortfall on that row too; this function logs a WARNING when
+    it is non-zero so an operator can see the platform absorbed the gap.
+    """
+    if not isinstance(units, int) or isinstance(units, bool) or units < 0:
+        raise ValueError("reversal units cannot be negative")
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("reversal ref cannot be empty")
+
+    await ensure_account(db, user_id)
+    balance = await _lock_balance(db, user_id)
+
+    existing = await _find_entry(db, "reversal", ref)
+    if existing is not None:
+        await db.commit()
+        return existing, _entry_shortfall(existing)
+
+    applied = min(units, balance)
+    shortfall = units - applied
+    new_balance = balance - applied
+    entry_meta = dict(meta or {})
+    entry_meta["shortfall_units"] = shortfall
+
+    if shortfall:
+        logger.warning(
+            "Credit reversal %s short by %d units for user %s "
+            "(requested %d, available %d); balance clamped at 0.",
+            ref,
+            shortfall,
+            user_id,
+            units,
+            balance,
+        )
+
+    entry = await _insert_entry(
+        db,
+        user_id=user_id,
+        kind="reversal",
+        amount=-applied,
+        balance_after=new_balance,
+        ref=ref,
+        meta=entry_meta,
+    )
+    if entry is None:
+        # Backstop for a writer that ignored the account lock. Undo the
+        # (not yet applied) balance update and report the stored reversal.
+        await db.rollback()
+        existing = await _find_entry(db, "reversal", ref)
+        if existing is None:  # pragma: no cover - the row must exist after conflict
+            raise RuntimeError(
+                f"credit entry reversal:{ref!r} disappeared after conflict"
+            )
+        return existing, _entry_shortfall(existing)
+
+    if applied:
+        await _set_balance(db, user_id, new_balance)
+    await db.commit()
+    return entry, shortfall

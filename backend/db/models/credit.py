@@ -26,7 +26,14 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from db.models.base import Base
 
-CREDIT_LEDGER_KINDS = ("grant", "purchase", "usage", "refund", "adjustment")
+CREDIT_LEDGER_KINDS = (
+    "grant",
+    "purchase",
+    "usage",
+    "refund",
+    "adjustment",
+    "reversal",
+)
 
 
 def _utcnow() -> datetime:
@@ -70,7 +77,7 @@ class CreditLedger(Base):
         nullable=False,
     )
     kind = Column(Text, nullable=False)
-    # Signed: usage is negative, grants and refunds are positive.
+    # Signed: usage and reversals are negative, grants and refunds positive.
     amount = Column(BigInteger, nullable=False)
     balance_after = Column(BigInteger, nullable=False)
     ref = Column(Text, nullable=False)
@@ -92,11 +99,12 @@ class CreditLedger(Base):
     __table_args__ = (
         UniqueConstraint("kind", "ref", name="uq_credit_ledger_kind_ref"),
         CheckConstraint(
-            "kind IN ('grant', 'purchase', 'usage', 'refund', 'adjustment')",
+            "kind IN ('grant', 'purchase', 'usage', 'refund', 'adjustment', "
+            "'reversal')",
             name="chk_credit_ledger_kind",
         ),
         CheckConstraint(
-            "(kind = 'usage' AND amount <= 0) "
+            "(kind IN ('usage', 'reversal') AND amount <= 0) "
             "OR (kind IN ('grant', 'purchase', 'refund') AND amount >= 0) "
             "OR kind = 'adjustment'",
             name="chk_credit_ledger_amount_sign",
