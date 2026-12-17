@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # backend/core/config.py -> parents[0]=core, parents[1]=backend
@@ -17,6 +17,31 @@ logger = logging.getLogger(__name__)
 # LangGraph stops a run after this many super-steps. The chat endpoint and the
 # startup worst-case cost log must use the same value.
 GRAPH_RECURSION_LIMIT = 30
+
+# A credit pack is an operator-configured purchasable bundle. Prices are
+# integer paise (never floats) and credits are user-facing credits; stored
+# units are credits * CREDIT_UNITS_PER_CREDIT. Bounds keep a typo in the env
+# file from creating absurd orders or balances.
+class CreditPack(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$",
+    )
+    name: str = Field(min_length=1, max_length=120)
+    # Razorpay's minimum is INR 1.00 = 100 paise; the upper bound (INR 100,000)
+    # is intentionally generous but blocks fat-fingered amounts.
+    price_paise: int = Field(strict=True, ge=100, le=100_000_000)
+    credits: int = Field(strict=True, ge=1, le=1_000_000)
+
+    @field_validator("id", "name", mode="before")
+    @classmethod
+    def _strip_text(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class Settings(BaseSettings):
@@ -142,6 +167,18 @@ class Settings(BaseSettings):
     # by scripts/replay_unsettled.py. Relative to the working directory.
     UNSETTLED_LOG_PATH: str = "logs/unsettled_usage.jsonl"
 
+    # Payments (provider-neutral credit purchases). Disabled by default: when
+    # false the checkout, verify and webhook routes return 404 and nothing is
+    # sent to a provider. Keys and pack prices live only in env/config.
+    PAYMENTS_ENABLED: bool = False
+    PAYMENT_PROVIDER: Literal["razorpay"] = "razorpay"
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    CREDIT_PACKS: Annotated[list[CreditPack], NoDecode] = Field(default_factory=list)
+    # Maximum local orders in status "created" per user in a rolling hour.
+    MAX_OPEN_ORDERS_PER_USER: int = Field(default=5, ge=1, le=100)
+
     # Embeddings
     # Cohere embedding price in USD per million tokens, charged to users at
     # ingestion time (see services/pricing.embedding_cost_units). Required:
@@ -242,12 +279,59 @@ class Settings(BaseSettings):
             raise ValueError("This API key cannot be empty.")
         return value.strip()
 
-    @field_validator("SMTP_SECURITY", "LOG_FORMAT", "APP_ENV", mode="before")
+    @field_validator(
+        "SMTP_SECURITY",
+        "LOG_FORMAT",
+        "APP_ENV",
+        "PAYMENT_PROVIDER",
+        mode="before",
+    )
     @classmethod
     def _normalise_choice(cls, value):
         if isinstance(value, str):
             return value.strip().lower()
         return value
+
+    @field_validator("CREDIT_PACKS", mode="before")
+    @classmethod
+    def parse_credit_packs(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return []
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "CREDIT_PACKS must be a JSON list of "
+                    '{"id", "name", "price_paise", "credits"} objects.'
+                ) from exc
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(
+                "CREDIT_PACKS must be a JSON list of "
+                '{"id", "name", "price_paise", "credits"} objects.'
+            )
+        if len(value) > 50:
+            raise ValueError("CREDIT_PACKS can contain at most 50 packs.")
+        for item in value:
+            if not isinstance(item, (dict, CreditPack)):
+                raise ValueError(
+                    "CREDIT_PACKS entries must be objects with id, name, "
+                    "price_paise and credits."
+                )
+        return list(value)
+
+    @field_validator(
+        "RAZORPAY_KEY_ID",
+        "RAZORPAY_KEY_SECRET",
+        "RAZORPAY_WEBHOOK_SECRET",
+        mode="after",
+    )
+    @classmethod
+    def _strip_provider_credentials(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("CORS_ORIGINS", "ALLOWED_EXTENSIONS", mode="before")
     @classmethod
@@ -361,6 +445,60 @@ class Settings(BaseSettings):
                     )
 
         return self
+
+    @model_validator(mode="after")
+    def _check_credit_packs(self) -> "Settings":
+        seen: set[str] = set()
+        for pack in self.CREDIT_PACKS:
+            if pack.id in seen:
+                raise ValueError(
+                    f"CREDIT_PACKS contains duplicate pack id {pack.id!r}."
+                )
+            seen.add(pack.id)
+        return self
+
+    @model_validator(mode="after")
+    def _check_payment_settings(self) -> "Settings":
+        key_id = self.RAZORPAY_KEY_ID
+        # Live keys are real money. Refuse them outside production even when
+        # payments are disabled, so a copied dev env file cannot accidentally
+        # point a local server at the live account.
+        if key_id.startswith("rzp_live_") and self.APP_ENV != "production":
+            raise ValueError(
+                "RAZORPAY_KEY_ID is a live key (rzp_live_...); live keys are "
+                "refused unless APP_ENV=production."
+            )
+
+        if self.PAYMENTS_ENABLED:
+            for field in (
+                "RAZORPAY_KEY_ID",
+                "RAZORPAY_KEY_SECRET",
+                "RAZORPAY_WEBHOOK_SECRET",
+            ):
+                value = str(getattr(self, field) or "")
+                if not value or value.lower().startswith("change_me"):
+                    raise ValueError(
+                        f"{field} must be set to a real value when "
+                        "PAYMENTS_ENABLED=true (empty or change_me placeholder "
+                        "found)."
+                    )
+
+        # Rehearsing with test keys on the production server is allowed, but
+        # it must be impossible to miss in the logs.
+        if self.APP_ENV == "production" and key_id.startswith("rzp_test_"):
+            logger.warning(
+                "PAYMENTS ARE IN RAZORPAY TEST MODE: RAZORPAY_KEY_ID is a "
+                "rzp_test_ key while APP_ENV=production. No real money will be "
+                "captured; switch to live keys before accepting real payments."
+            )
+        return self
+
+    def credit_pack(self, pack_id: str) -> CreditPack | None:
+        """Return the configured pack with ``pack_id``, if any."""
+        for pack in self.CREDIT_PACKS:
+            if pack.id == pack_id:
+                return pack
+        return None
 
     @model_validator(mode="after")
     def _check_environment_guards(self) -> "Settings":
