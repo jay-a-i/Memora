@@ -24,6 +24,10 @@ _TRUSTED_FETCH_SITES: Final[frozenset[str]] = frozenset({"same-origin", "none"})
 # it. This middleware is deliberately pure ASGI (not BaseHTTPMiddleware) so it
 # sees the body stream as the application reads it.
 UPLOAD_PATH: Final[str] = "/api/v1/documents/upload"
+# Razorpay's server-to-server webhook has no browser Origin and is
+# authenticated by its own HMAC signature, so only this exact path skips the
+# browser-origin check. The JSON body guard still bounds its body.
+RAZORPAY_WEBHOOK_PATH: Final[str] = "/api/v1/billing/webhooks/razorpay"
 SESSION_COOKIE_NAME: Final[str] = "memora_session"
 # Multipart boundaries and part headers are small; this allowance keeps a file
 # exactly at MAX_UPLOAD_BYTES acceptable without letting an oversized request
@@ -295,6 +299,9 @@ class TrustedOriginMiddleware(BaseHTTPMiddleware):
         call_next: RequestResponseEndpoint,
     ) -> Response:
         if request.method not in _UNSAFE_METHODS:
+            return await call_next(request)
+
+        if request.url.path == RAZORPAY_WEBHOOK_PATH:
             return await call_next(request)
 
         origin = request.headers.get("origin")

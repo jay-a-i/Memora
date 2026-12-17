@@ -28,6 +28,7 @@ router = APIRouter()
 _LEDGER_DEFAULT_LIMIT = 50
 _LEDGER_MAX_LIMIT = 100
 _SUMMARY_MAX_CHARS = 200
+_REVERSAL_SUMMARIES = frozenset({"Refund adjustment", "Chargeback adjustment"})
 
 
 def _usage_summary(usage: Any) -> str | None:
@@ -67,6 +68,22 @@ def _ledger_summary(entry: CreditLedger) -> str:
             return f"Document indexing, {chunks} chunk{'s' if chunks != 1 else ''}"
         summary = _usage_summary(meta.get("usage"))
         return summary or "Usage"
+
+    if entry.kind == "purchase":
+        reason = meta.get("reason")
+        if isinstance(reason, str):
+            text = reason.strip()
+            if text.endswith(" purchase") and len(text) > len(" purchase"):
+                pack_name = text[: -len(" purchase")]
+                return f"Purchased {pack_name}"[:_SUMMARY_MAX_CHARS]
+
+    if entry.kind == "reversal":
+        # Only server-written, known reversal reasons are shown; any other
+        # meta value falls back to a fixed label instead of echoing raw JSON.
+        reason = meta.get("reason")
+        if isinstance(reason, str) and reason.strip() in _REVERSAL_SUMMARIES:
+            return reason.strip()
+        return "Refund adjustment"
 
     reason = meta.get("reason")
     if isinstance(reason, str) and reason.strip():
