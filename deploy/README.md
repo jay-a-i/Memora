@@ -285,6 +285,180 @@ PostgreSQL **and** Redis both answer; anything else (503 or no response)
 means the API is down even if the VM itself pings. Alert to an email you
 actually read — an unmonitored monitor is decoration.
 
+## 12. Payments (Razorpay)
+
+Credit purchases are provider-neutral and **off by default**. Keep
+`PAYMENTS_ENABLED=false` until the test-mode rehearsal below passes. The full
+setting table, endpoint contracts, ledger semantics and local PowerShell test
+script live in `backend/README.md` under “Credit purchases (Razorpay)”; this
+section is the production runbook.
+
+### Test-mode rehearsal
+
+1. In the Razorpay Dashboard switch to **Test Mode** (never live mode for
+   rehearsals) and generate a test key under **Account & Settings → API Keys**.
+2. In `deploy/.env.production`, set the payment block (all values are
+   server-side; users never see or supply a key):
+
+   ```dotenv
+   PAYMENTS_ENABLED = True
+   PAYMENT_PROVIDER = razorpay
+   RAZORPAY_KEY_ID = rzp_test_...
+   RAZORPAY_KEY_SECRET = ...
+   RAZORPAY_WEBHOOK_SECRET = <a long random secret you choose>
+   CREDIT_PACKS = [{"id": "starter", "name": "Starter", "price_paise": 10000, "credits": 100}]
+   MAX_OPEN_ORDERS_PER_USER = 5
+   ```
+
+   `price_paise` is integer paise (100 = ₹1.00) and `credits` is user-facing
+   credits; stored units are `credits × CREDIT_UNITS_PER_CREDIT`. Never commit
+   this file, and never paste keys into docs, tickets or logs. Startup refuses
+   an empty/`change_me` value while payments are enabled, and refuses a
+   `rzp_live_...` key unless `APP_ENV=production`.
+3. Apply the migration and restart the backend (the normal deploy does both):
+
+   ```bash
+   deploy/deploy.sh
+   ```
+
+4. In **Account & Settings → Webhooks**, add the production endpoint:
+
+   ```text
+   https://api.<DOMAIN>/api/v1/billing/webhooks/razorpay
+   ```
+
+   Enable exactly `payment.captured`, `order.paid`, `payment.failed`,
+   `refund.processed` and `payment.dispute.lost`. Enter a webhook secret of
+   your choosing in the Dashboard and put the same value in
+   `RAZORPAY_WEBHOOK_SECRET`; it does not have to equal the API key secret.
+   Set an alert email you read: Razorpay retries failed deliveries for 24 hours
+   and then disables the webhook, and the alert is how you find out.
+5. Run the manual test script below against the server (or locally through a
+   tunnel). Every webhook signature path also has a backend test with a wrong
+   secret, a tampered body and a missing header.
+
+### Local Windows PowerShell test
+
+Run the backend from `backend/` with test keys and `PAYMENTS_ENABLED=true`, then
+expose it with a free tunnel in a second terminal:
+
+```powershell
+# Terminal 1 -- backend on http://localhost:8000 (run from backend/)
+.\.venv\Scripts\python.exe server.py
+
+# Terminal 2 -- free Cloudflare quick tunnel; copy the https://<random>.trycloudflare.com URL
+cloudflared tunnel --url http://localhost:8000
+```
+
+Use `https://<random>.trycloudflare.com/api/v1/billing/webhooks/razorpay` as
+the test-mode webhook URL, add the same webhook secret to `app.env`, and
+restart the backend. Start the frontend with `npm run dev` in `frontend/`, sign
+in with a verified email, and open **Pricing** or the **Buy credits** dialog
+from the balance pill in the chat header. Use Razorpay's official test
+card/UPI details page — <https://razorpay.com/docs/payments/payments/test-card-upi-details/>
+— and do not copy card numbers into this repository. Test mode shows a mock
+bank page with **Success** and **Failure** buttons.
+
+### Manual test script (test mode)
+
+1. **Success.** Buy a pack with a test method. Expect the dialog to verify the
+   payment, the header balance to refresh from the server and increase by the
+   pack's credits, and `GET /billing/ledger` to contain one `purchase` row
+   summarized `Purchased Starter pack` (for a pack named Starter) with
+   `ref = <razorpay payment id>`. The order is `paid` with `paid_at` set.
+2. **Failed payment.** Start a purchase and fail it (mock bank **Failure** or
+   a failure test card). Expect no ledger row and no balance change; the order
+   ends `failed` when `payment.failed` arrives. A later successful payment for
+   the same order must still fulfil exactly once.
+3. **Closing the dialog.** Open the dialog and dismiss Razorpay Checkout
+   without paying. Expect a neutral message and a retry action, no credits,
+   and no client-side callback treated as payment.
+4. **Duplicate webhook delivery.** In **Webhooks → event logs**, resend the
+   successful payment event. Expect HTTP `200`, no second ledger row, no second
+   balance increase, and the `payment_events` row de-duplicated on the event id.
+5. **Partial refund from the dashboard.** Refund part of the successful payment
+   under **Payments**. Expect a negative `reversal` ledger row summarized
+   `Refund adjustment` with `ref = <razorpay refund id>`, a proportional
+   balance reduction, `refunded_paise` updated and status
+   `partially_refunded`. Resending the same refund event is idempotent.
+6. **Full refund from the dashboard.** Refund the remainder (or the full
+   payment). Expect the remaining credits to be reversed and status
+   `refunded` with `refunded_paise = amount_paise`. If the user already spent
+   credits, the balance stops at zero and the shortfall is recorded on the
+   order and in the reversal row's meta, with a `WARNING` in the log; the
+   ledger summary stays `Refund adjustment`.
+7. **Reconcile safety net.** If a webhook is missed, wait at least 10 minutes
+   and run `deploy/reconcile.sh` (or `python scripts/reconcile_payments.py`
+   inside the backend container). Expect the captured order to be fulfilled
+   once and the summary to report `1 fulfilled`; a second run changes nothing.
+
+### Reversals and shortfalls in the ledger
+
+Purchases and reversals are ordinary append-only ledger rows. A purchase is
+positive (`kind='purchase'`, `ref = provider payment id`) and displays as
+`Purchased Starter pack` for a pack named Starter (` pack` is added once, so a
+name that already ends in “pack” is not duplicated). A refund is negative
+(`kind='reversal'`, `ref = provider refund id`) and displays as
+`Refund adjustment` (a lost dispute
+shows `Chargeback adjustment`). `reversal` is never accepted as a grant kind.
+The account balance CHECK forbids a negative balance, so a reversal deducts at
+most the available balance; any shortfall is stored in the ledger entry meta,
+on `payment_orders.reversal_shortfall_units`, and logged at `WARNING`. That is
+the operator signal that credits were already spent before the refund — it is
+not silently carried as a negative balance.
+
+### Reconcile timer
+
+`deploy/reconcile.sh` runs `scripts/reconcile_payments.py` inside the backend
+container. It scans orders still `created` after the minimum age (default 10
+minutes) and younger than 7 days, asks the provider for captured payments, and
+fulfils them through the same idempotent path as the webhook. It is safe to run
+repeatedly and concurrently with live traffic. Install the hourly timer the
+same way as the backup timer:
+
+```bash
+sudo cp /opt/memora/deploy/systemd/app-reconcile.service \
+        /opt/memora/deploy/systemd/app-reconcile.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now app-reconcile.timer
+systemctl list-timers app-reconcile.timer
+sudo systemctl start app-reconcile.service   # first run by hand
+journalctl -u app-reconcile -n 50 --no-pager
+```
+
+The timer runs hourly with a five-minute randomised delay and `Persistent=true`,
+so a missed run after downtime starts at the next boot. Fix the `ExecStart=`
+path if the repository is not at `/opt/memora`. While `PAYMENTS_ENABLED=false`
+the script exits `0` without calling any provider; orders whose provider order
+id is still the `local-` placeholder are skipped because there is no provider
+id to query.
+
+### Go-live checklist
+
+- [ ] Razorpay account activation/KYC is complete and the **site review is
+      approved** for the domain that will take payments.
+- [ ] Switch the Dashboard to **Live Mode**, generate live keys
+      (`rzp_live_...`), and replace the test keys in `deploy/.env.production`.
+      Keep `APP_ENV=production`; a live key is refused anywhere else.
+- [ ] Create a **new** live-mode webhook for the production URL with a **new**
+      webhook secret (do not reuse the test secret), enable the same five
+      events, and set `RAZORPAY_WEBHOOK_SECRET`.
+- [ ] Confirm `CREDIT_PACKS` prices/credits are final and
+      `PAYMENTS_ENABLED=true`; redeploy and check startup logs for neither the
+      test-mode warning nor a live-key refusal.
+- [ ] Load `/pricing` logged out and the **Buy credits** dialog logged in;
+      confirm the intended packs and that no provider secret appears in the
+      page or network responses.
+- [ ] Run one real, small payment yourself. Verify the purchase ledger row,
+      order `paid`, webhook processed, and the balance increase; then refund it
+      fully from the Dashboard and verify the reversal row and balance change.
+- [ ] Confirm the webhook alert email is monitored and delivery logs are
+      clean; keep test keys out of production.
+- [ ] If a CSP is added later, it must allow `https://checkout.razorpay.com`
+      for `script-src` and `frame-src`, and `https://api.razorpay.com` for
+      `connect-src`, in addition to the app's own API origin. No CSP is added
+      in this change.
+
 ## Backups and restore
 
 Nightly dumps run through `deploy/backup.sh` (custom-format `pg_dump`

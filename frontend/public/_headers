@@ -1,7 +1,10 @@
 # Security headers for every Pages response. No Content-Security-Policy:
 # adding one safely requires testing the built app in a browser (the API
-# origin would have to be named in connect-src from the build env), so it
-# is deliberately left for a future change.
+# origin would have to be named in connect-src from the build env, and a future
+# CSP must also allow https://checkout.razorpay.com for script-src and
+# frame-src and https://api.razorpay.com for connect-src because credit
+# purchases load Razorpay Checkout), so it is deliberately left for a future
+# change.
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
