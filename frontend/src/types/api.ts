@@ -141,7 +141,7 @@ export interface BalanceDto {
 /** backend/schemas/billing_schemas.py: LedgerEntryResponse */
 export interface LedgerEntryDto {
   id: number;
-  kind: 'grant' | 'purchase' | 'usage' | 'refund' | 'adjustment';
+  kind: 'grant' | 'purchase' | 'usage' | 'refund' | 'adjustment' | 'reversal';
   amount_units: number;
   amount_credits: string;
   balance_after_units: number;
@@ -154,6 +154,53 @@ export interface LedgerEntryDto {
 export interface LedgerPageDto {
   entries: LedgerEntryDto[];
   next_before_id: number | null;
+}
+
+/** backend/schemas/billing_schemas.py: CreditPackResponse */
+export interface CreditPackDto {
+  id: string;
+  name: string;
+  price_paise: number;
+  price_display: string;
+  credits: number;
+}
+
+/** backend/schemas/billing_schemas.py: CreditPacksResponse */
+export interface CreditPacksDto {
+  enabled: boolean;
+  currency: string;
+  packs: CreditPackDto[];
+}
+
+/** backend/schemas/billing_schemas.py: CheckoutRequest */
+export interface CheckoutRequestDto {
+  pack_id: string;
+}
+
+/** backend/schemas/billing_schemas.py: CheckoutResponse */
+export interface CheckoutResponseDto {
+  order_id: string;
+  provider: string;
+  provider_order_id: string;
+  key_id: string;
+  amount_paise: number;
+  currency: string;
+  pack_name: string;
+  prefill_email: string;
+}
+
+/** backend/schemas/billing_schemas.py: CheckoutVerifyRequest */
+export interface CheckoutVerifyRequestDto {
+  order_id: string;
+  provider_payment_id: string;
+  signature: string;
+}
+
+/** backend/schemas/billing_schemas.py: CheckoutVerifyResponse */
+export interface CheckoutVerifyResponseDto {
+  status: 'paid' | 'pending';
+  balance_units: number | null;
+  balance_credits: string | null;
 }
 
 /**

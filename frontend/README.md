@@ -110,7 +110,11 @@ fallback (`/* /index.html 200`) and `public/_headers` sets
 strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
 response. No Content-Security-Policy is set yet: adding one safely
 requires testing the built app in a browser, with `connect-src` naming
-the API origin from the build environment.
+the API origin from the build environment. If credit purchases are enabled,
+a future CSP must also allow `https://checkout.razorpay.com` for `script-src`
+and `frame-src` and `https://api.razorpay.com` for `connect-src` (Razorpay
+Checkout is loaded lazily from that origin only when the Buy credits dialog
+opens).
 
 Backend settings that make the two-subdomain shape work (all in
 `deploy/.env.production`): `FRONTEND_URL=https://app.<DOMAIN>`,

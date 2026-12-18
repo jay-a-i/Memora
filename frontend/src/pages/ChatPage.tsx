@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../components/chat/MessageList';
 import { MessageComposer } from '../components/chat/MessageComposer';
+import { BuyCreditsModal } from '../components/billing/BuyCreditsModal';
 import { Button } from '../components/ui/Button';
 import { Notice } from '../components/ui/Notice';
 import { IconMenu, IconSidebar } from '../components/ui/Icon';
+import { getPacks } from '../api/billing';
 import { useChat } from '../hooks/useChat';
 import { useCredits } from '../hooks/useCredits';
 import { useSessions } from '../hooks/useSessions';
@@ -40,11 +42,29 @@ export function ChatPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [buyCreditsOpen, setBuyCreditsOpen] = useState(false);
+  const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed());
 
   useEffect(() => {
     writeSidebarCollapsed(collapsed);
   }, [collapsed]);
+
+  // Credit purchases are optional: when disabled, the workspace shows no buy
+  // affordances and behaves exactly as before payments existed.
+  useEffect(() => {
+    let cancelled = false;
+    getPacks()
+      .then((result) => {
+        if (!cancelled) setPaymentsEnabled(result.enabled);
+      })
+      .catch(() => {
+        // Availability is non-critical; chat continues normally.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /**
    * Resolves the session to stream into, creating one on first send so an
@@ -258,17 +278,33 @@ export function ChatPage() {
             </h1>
           </div>
 
-          <span
-            className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[11px] tabular-nums text-ink-soft"
-            title="Credit balance"
-            aria-label={
-              credits.balance === null
-                ? 'Credit balance loading'
-                : `Credit balance: ${credits.balance} credits`
-            }
-          >
-            {credits.balance ?? '—'} credits
-          </span>
+          {paymentsEnabled ? (
+            <button
+              type="button"
+              onClick={() => setBuyCreditsOpen(true)}
+              className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[11px] tabular-nums text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+              title="Buy credits"
+              aria-label={
+                credits.balance === null
+                  ? 'Credit balance loading. Buy credits'
+                  : `Credit balance: ${credits.balance} credits. Buy credits`
+              }
+            >
+              {credits.balance ?? '—'} credits
+            </button>
+          ) : (
+            <span
+              className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[11px] tabular-nums text-ink-soft"
+              title="Credit balance"
+              aria-label={
+                credits.balance === null
+                  ? 'Credit balance loading'
+                  : `Credit balance: ${credits.balance} credits`
+              }
+            >
+              {credits.balance ?? '—'} credits
+            </span>
+          )}
 
           {(chat.sending || chat.preparing) && (
             <span
@@ -313,6 +349,17 @@ export function ChatPage() {
             >
               {chat.error.message}
               {chat.interrupted && chat.hasPartialAnswer && ' Your partial response was kept.'}
+              {chat.error.isInsufficientCredits && paymentsEnabled && (
+                <div className="mt-2">
+                  <Button
+                    variant="solid"
+                    size="sm"
+                    onClick={() => setBuyCreditsOpen(true)}
+                  >
+                    Buy credits
+                  </Button>
+                </div>
+              )}
             </Notice>
           </div>
         )}
@@ -365,6 +412,18 @@ export function ChatPage() {
           onSend={(question) => void chat.sendMessage(question)}
           onStop={chat.stop}
         />
+
+        <footer className="flex shrink-0 items-center justify-center gap-3 border-t border-line px-3 py-1.5 text-[11px] text-ink-muted">
+          <Link to="/pricing" className="underline-offset-2 hover:text-ink hover:underline">
+            Pricing
+          </Link>
+          <Link
+            to="/refund-policy"
+            className="underline-offset-2 hover:text-ink hover:underline"
+          >
+            Refund policy
+          </Link>
+        </footer>
       </main>
 
       {/* Drawer navigation below the md breakpoint. */}
@@ -414,6 +473,14 @@ export function ChatPage() {
         theme={theme}
         onThemeChange={setTheme}
       />
+
+      {paymentsEnabled && (
+        <BuyCreditsModal
+          open={buyCreditsOpen}
+          onClose={() => setBuyCreditsOpen(false)}
+          onCreditsChanged={credits.refresh}
+        />
+      )}
     </div>
   );
 }

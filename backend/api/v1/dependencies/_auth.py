@@ -150,6 +150,11 @@ async def get_current_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+async def _apply_billing_rate_limit(user: User) -> User:
+    await check_user_rate_limit(user.id, "60/minute", "billing")
+    return user
+
+
 async def enforce_billing_rate_limit(
     user: User = Depends(get_current_user),
 ) -> User:
@@ -158,8 +163,15 @@ async def enforce_billing_rate_limit(
     Reads stay available to unverified accounts (like history and listings);
     only spend-bearing actions require a confirmed email.
     """
-    await check_user_rate_limit(user.id, "60/minute", "billing")
-    return user
+    return await _apply_billing_rate_limit(user)
+
+
+async def enforce_billing_checkout_rate_limit(
+    user: User = Depends(get_current_user),
+) -> User:
+    """Shared billing limiter plus a confirmed email for spend-bearing actions."""
+    await _apply_billing_rate_limit(user)
+    return await get_verified_user(user)
 
 
 async def enforce_chat_rate_limit(

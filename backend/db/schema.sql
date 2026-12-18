@@ -157,12 +157,73 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
         UNIQUE (kind, ref),
 
     CONSTRAINT chk_credit_ledger_kind
-        CHECK (kind IN ('grant', 'purchase', 'usage', 'refund', 'adjustment')),
+        CHECK (kind IN ('grant', 'purchase', 'usage', 'refund', 'adjustment', 'reversal')),
 
     CONSTRAINT chk_credit_ledger_amount_sign
-        CHECK ((kind = 'usage' AND amount <= 0)
+        CHECK ((kind IN ('usage', 'reversal') AND amount <= 0)
                OR (kind IN ('grant', 'purchase', 'refund') AND amount >= 0)
                OR kind = 'adjustment')
+);
+
+
+-- ============================================================
+-- payment_orders
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+    id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider                 TEXT NOT NULL,
+    provider_order_id        TEXT NOT NULL,
+    pack_id                  TEXT NOT NULL,
+    amount_paise             BIGINT NOT NULL,
+    currency                 TEXT NOT NULL DEFAULT 'INR',
+    credit_units             BIGINT NOT NULL,
+    status                   TEXT NOT NULL DEFAULT 'created',
+    provider_payment_id      TEXT,
+    refunded_paise           BIGINT NOT NULL DEFAULT 0,
+    reversal_shortfall_units BIGINT NOT NULL DEFAULT 0,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    paid_at                  TIMESTAMPTZ,
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    meta                     JSONB NOT NULL DEFAULT '{}'::jsonb,
+
+    CONSTRAINT uq_payment_orders_provider_order
+        UNIQUE (provider, provider_order_id),
+
+    CONSTRAINT chk_payment_orders_currency
+        CHECK (currency = 'INR'),
+
+    CONSTRAINT chk_payment_orders_status
+        CHECK (status IN ('created', 'paid', 'failed', 'refunded', 'partially_refunded')),
+
+    CONSTRAINT chk_payment_orders_amount_paise
+        CHECK (amount_paise > 0),
+
+    CONSTRAINT chk_payment_orders_credit_units
+        CHECK (credit_units > 0),
+
+    CONSTRAINT chk_payment_orders_refunded_paise
+        CHECK (refunded_paise >= 0),
+
+    CONSTRAINT chk_payment_orders_reversal_shortfall
+        CHECK (reversal_shortfall_units >= 0)
+);
+
+
+-- ============================================================
+-- payment_events
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS payment_events (
+    provider      TEXT NOT NULL,
+    event_id      TEXT NOT NULL,
+    event_type    TEXT NOT NULL,
+    received_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at  TIMESTAMPTZ,
+
+    CONSTRAINT pk_payment_events
+        PRIMARY KEY (provider, event_id)
 );
 
 
@@ -233,3 +294,12 @@ CREATE INDEX IF NOT EXISTS idx_chunks_fts
 -- Credit ledger (newest first per user)
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_user_id_desc
     ON credit_ledger(user_id, id DESC);
+
+
+-- Payment orders: one provider payment id per provider, when present.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_orders_provider_payment_id
+    ON payment_orders (provider, provider_payment_id)
+    WHERE provider_payment_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_user_created
+    ON payment_orders (user_id, created_at DESC);

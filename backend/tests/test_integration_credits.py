@@ -8,6 +8,7 @@ set, like the other real-database tests.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import uuid
 from collections.abc import AsyncGenerator
@@ -24,7 +25,13 @@ from api.v1.endpoints.admin import grant_credits
 from api.v1.endpoints.billing import get_billing_balance, get_billing_ledger
 from db import User
 from schemas import AdminCreditGrantRequest
-from services.credits import ensure_account, get_balance, grant, settle_usage
+from services.credits import (
+    ensure_account,
+    get_balance,
+    grant,
+    reverse_purchase,
+    settle_usage,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -72,9 +79,9 @@ async def clean_database(test_engine, alembic_upgrade) -> AsyncGenerator[None, N
     async with test_engine.begin() as connection:
         await connection.execute(
             text(
-                "TRUNCATE TABLE credit_ledger, credit_accounts, chat_messages, "
-                "chat_sessions, document_chunks, documents, auth_tokens, "
-                "user_sessions, users RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE payment_events, payment_orders, credit_ledger, "
+                "credit_accounts, chat_messages, chat_sessions, document_chunks, "
+                "documents, auth_tokens, user_sessions, users RESTART IDENTITY CASCADE"
             )
         )
     yield
@@ -219,6 +226,102 @@ async def test_concurrent_duplicate_settles_charge_once(db_session, session_fact
         {"user_id": user_id},
     )
     assert rows.scalar_one() == 1
+
+
+async def test_reverse_purchase_deducts_and_is_idempotent(db_session):
+    user_id = await create_user(db_session)
+    await grant(db_session, user_id, 1000, "purchase", "pay_test_1")
+
+    entry, shortfall = await reverse_purchase(
+        db_session, user_id, 300, "rfnd_test_1", {"order_id": "order-1"}
+    )
+
+    assert (shortfall, entry.kind, entry.amount, entry.balance_after) == (
+        0,
+        "reversal",
+        -300,
+        700,
+    )
+    assert entry.ref == "rfnd_test_1"
+    assert entry.meta_ == {"order_id": "order-1", "shortfall_units": 0}
+    assert await get_balance(db_session, user_id) == 700
+
+    again_entry, again_shortfall = await reverse_purchase(
+        db_session, user_id, 999, "rfnd_test_1", {"order_id": "order-1"}
+    )
+    assert again_entry.id == entry.id
+    assert again_shortfall == 0
+    assert await get_balance(db_session, user_id) == 700
+    rows = await db_session.execute(
+        text(
+            "SELECT count(*) FROM credit_ledger "
+            "WHERE user_id = :user_id AND kind = 'reversal'"
+        ),
+        {"user_id": user_id},
+    )
+    assert rows.scalar_one() == 1
+    assert await ledger_sum(db_session, user_id) == 700
+
+
+async def test_reverse_purchase_clamps_and_logs_the_shortfall(db_session, caplog):
+    user_id = await create_user(db_session)
+    await grant(db_session, user_id, 1000, "purchase", "pay_test_2")
+    await settle_usage(db_session, user_id, 800, "turn-1")
+    assert await get_balance(db_session, user_id) == 200
+
+    with caplog.at_level(logging.WARNING, logger="services.credits"):
+        entry, shortfall = await reverse_purchase(
+            db_session, user_id, 500, "rfnd_test_2"
+        )
+
+    assert (shortfall, entry.amount, entry.balance_after) == (300, -200, 0)
+    assert entry.meta_["shortfall_units"] == 300
+    assert await get_balance(db_session, user_id) == 0
+    assert await ledger_sum(db_session, user_id) == 0
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+    ]
+    assert any("short by 300 units" in message for message in warnings)
+    assert any("rfnd_test_2" in message for message in warnings)
+
+
+async def test_reverse_purchase_at_zero_balance_records_full_shortfall(db_session):
+    user_id = await create_user(db_session)
+
+    entry, shortfall = await reverse_purchase(
+        db_session, user_id, 250, "rfnd_test_zero"
+    )
+
+    assert (shortfall, entry.amount, entry.balance_after) == (250, 0, 0)
+    assert entry.meta_["shortfall_units"] == 250
+    assert await get_balance(db_session, user_id) == 0
+    assert await ledger_sum(db_session, user_id) == 0
+
+
+async def test_concurrent_duplicate_reversals_deduct_once(db_session, session_factory):
+    user_id = await create_user(db_session)
+    await grant(db_session, user_id, 1000, "purchase", "pay_test_3")
+
+    async def reverse():
+        async with session_factory() as session:
+            return await reverse_purchase(session, user_id, 400, "rfnd_same")
+
+    results = await asyncio.gather(reverse(), reverse())
+
+    assert {shortfall for _, shortfall in results} == {0}
+    assert results[0][0].id == results[1][0].id
+    assert await get_balance(db_session, user_id) == 600
+    rows = await db_session.execute(
+        text(
+            "SELECT count(*) FROM credit_ledger "
+            "WHERE user_id = :user_id AND kind = 'reversal'"
+        ),
+        {"user_id": user_id},
+    )
+    assert rows.scalar_one() == 1
+    assert await ledger_sum(db_session, user_id) == 600
 
 
 async def test_the_ledger_sum_matches_the_balance_after_a_mixed_sequence(db_session):

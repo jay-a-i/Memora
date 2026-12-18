@@ -1,8 +1,8 @@
-"""The credit objects must be identical in ``schema.sql`` and in Alembic.
+"""The billing objects must be identical in ``schema.sql`` and in Alembic.
 
 The migration is authoritative, but ``db/schema.sql`` is the documented
 snapshot for fresh installations, so both paths must create the same tables,
-columns, constraints and indexes for the new credit objects.
+columns, constraints and indexes for the credit and payment objects.
 
 The test builds two throwaway databases: one from ``schema.sql`` and one with
 ``alembic upgrade head``, then compares their catalogs.
@@ -31,7 +31,12 @@ pytestmark = [
     pytest.mark.integration,
 ]
 
-CREDIT_TABLES = ("credit_accounts", "credit_ledger")
+CREDIT_TABLES = (
+    "credit_accounts",
+    "credit_ledger",
+    "payment_orders",
+    "payment_events",
+)
 
 COLUMNS_QUERY = text(
     """
@@ -140,7 +145,12 @@ def _apply_alembic(database_url) -> None:
 
 async def test_schema_sql_and_alembic_agree_on_credit_objects():
     base_url = make_url(os.environ["TEST_DATABASE_URL"])
-    admin_url = base_url.set(database="postgres").render_as_string(hide_password=False)
+    # Admin/setup connections are synchronous, so replace the application's
+    # async driver with psycopg instead of handing an async URL to create_engine.
+    admin_url = (
+        base_url.set(drivername="postgresql+psycopg", database="postgres")
+        .render_as_string(hide_password=False)
+    )
     suffix = uuid.uuid4().hex[:8]
     schema_db = f"memora_parity_schema_{suffix}"
     alembic_db = f"memora_parity_alembic_{suffix}"
@@ -153,7 +163,9 @@ async def test_schema_sql_and_alembic_agree_on_credit_objects():
     try:
         _create_database(admin_url, alembic_db)
         _apply_schema_sql(
-            base_url.set(database=schema_db).render_as_string(hide_password=False)
+            base_url.set(
+                drivername="postgresql+psycopg", database=schema_db
+            ).render_as_string(hide_password=False)
         )
         await asyncio.to_thread(
             _apply_alembic,

@@ -1,5 +1,12 @@
 from .chunking import chunk_text
-from .credits import credits_as_text, ensure_account, get_balance, grant, settle_usage
+from .credits import (
+    credits_as_text,
+    ensure_account,
+    get_balance,
+    grant,
+    reverse_purchase,
+    settle_usage,
+)
 from .doc_to_md import _doc_to_md, _docx_to_md
 from .email import send_email
 from .embedding import embed_documents, embed_query
@@ -39,6 +46,7 @@ __all__ = [
     "get_balance",
     "grant",
     "ingestion_limiter",
+    "reverse_purchase",
     "llm_cost_units",
     "run_limiter",
     "send_email",

@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from services.credits import credits_as_text, grant, settle_usage
+from services.credits import credits_as_text, grant, reverse_purchase, settle_usage
 
 
 class NoDatabase:
@@ -30,6 +30,23 @@ async def test_grant_rejects_negative_units():
 async def test_settle_rejects_negative_units():
     with pytest.raises(ValueError, match="cannot be negative"):
         await settle_usage(NoDatabase(), uuid.uuid4(), -1, "bad")
+
+
+async def test_grant_rejects_the_reversal_kind():
+    with pytest.raises(ValueError, match="grant kind"):
+        await grant(NoDatabase(), uuid.uuid4(), 10, "reversal", "bad")
+
+
+@pytest.mark.parametrize("units", [-1, 1.5, True, "10"])
+async def test_reverse_purchase_rejects_invalid_units(units):
+    with pytest.raises(ValueError, match="cannot be negative"):
+        await reverse_purchase(NoDatabase(), uuid.uuid4(), units, "rfnd_1")
+
+
+@pytest.mark.parametrize("ref", ["", "   "])
+async def test_reverse_purchase_rejects_empty_ref(ref):
+    with pytest.raises(ValueError, match="ref cannot be empty"):
+        await reverse_purchase(NoDatabase(), uuid.uuid4(), 10, ref)
 
 
 async def test_a_zero_settle_returns_zero_without_touching_the_database():

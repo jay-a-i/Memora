@@ -39,6 +39,11 @@ _email_limiter = MovingWindowRateLimiter(_storage)
 # without changing the auth-email limits.
 _user_limiter = MovingWindowRateLimiter(_storage)
 _upload_ip_limiter = MovingWindowRateLimiter(_storage)
+_payment_webhook_ip_limiter = MovingWindowRateLimiter(_storage)
+
+# Generous per-IP allowance for the verified server-to-server webhook; provider
+# retries and bursts of legitimate events must never be throttled in practice.
+PAYMENT_WEBHOOK_IP_RATE_PER_MINUTE = 600
 
 
 def _storage_unavailable(namespace: str, exc: Exception) -> HTTPException:
@@ -136,6 +141,16 @@ async def check_upload_ip_rate_limit(client_ip: str) -> None:
         f"{settings.UPLOAD_IP_RATE_PER_MINUTE}/minute",
         f"upload-ip:{client_ip}",
         "upload-ip",
+    )
+
+
+async def check_payment_webhook_rate_limit(client_ip: str) -> None:
+    """Per-IP gate for the payment webhook (generous, still bounded)."""
+    await _check_rate_limit(
+        _payment_webhook_ip_limiter,
+        f"{PAYMENT_WEBHOOK_IP_RATE_PER_MINUTE}/minute",
+        f"payment-webhook-ip:{client_ip}",
+        "payment-webhook-ip",
     )
 
 

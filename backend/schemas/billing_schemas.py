@@ -9,9 +9,11 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-CreditLedgerKind = Literal["grant", "purchase", "usage", "refund", "adjustment"]
+CreditLedgerKind = Literal[
+    "grant", "purchase", "usage", "refund", "adjustment", "reversal"
+]
 
 
 class BalanceResponse(BaseModel):
@@ -60,3 +62,69 @@ class AdminCreditGrantResponse(BaseModel):
     granted_units: int
     balance_units: int
     balance_credits: str
+
+
+class CreditPackResponse(BaseModel):
+    id: str
+    name: str
+    price_paise: int
+    # Preformatted INR display string derived from the integer paise amount.
+    price_display: str
+    credits: int
+
+
+class CreditPacksResponse(BaseModel):
+    enabled: bool
+    currency: str
+    packs: list[CreditPackResponse]
+
+
+class CheckoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pack_id: str = Field(..., min_length=1, max_length=64)
+
+    @field_validator("pack_id")
+    @classmethod
+    def strip_and_require_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
+class CheckoutResponse(BaseModel):
+    order_id: UUID
+    provider: str
+    provider_order_id: str
+    key_id: str
+    amount_paise: int
+    currency: str
+    pack_name: str
+    prefill_email: str
+
+
+class CheckoutVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: UUID
+    provider_payment_id: str = Field(..., min_length=1, max_length=255)
+    signature: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("provider_payment_id", "signature")
+    @classmethod
+    def strip_and_require_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
+class CheckoutVerifyResponse(BaseModel):
+    status: Literal["paid", "pending"]
+    balance_units: int | None = None
+    balance_credits: str | None = None
+
+
+class WebhookResponse(BaseModel):
+    status: str = "ok"
