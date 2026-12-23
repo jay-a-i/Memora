@@ -4,6 +4,8 @@ import { getPacks } from '../api/billing';
 import { Notice } from '../components/ui/Notice';
 import { Skeleton } from '../components/ui/Skeleton';
 import { IconMoon, IconSun } from '../components/ui/Icon';
+import { operator } from '../config';
+import { usePageMeta } from '../hooks/usePageMeta';
 import { useTheme } from '../hooks/useTheme';
 import type { CreditPackDto, CreditPacksDto } from '../types/api';
 
@@ -34,6 +36,10 @@ export function perCreditDisplay(pack: CreditPackDto): string | null {
 export function PricingPage() {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'dark' ? 'light' : 'dark';
+  usePageMeta(
+    `Pricing — ${operator.productName}`,
+    `Credit packs and pricing for ${operator.productName}, in Indian rupees.`,
+  );
   const [data, setData] = useState<CreditPacksDto | null>(null);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reloadToken, setReloadToken] = useState(0);
@@ -60,7 +66,7 @@ export function PricingPage() {
     <div className="flex h-full flex-col overflow-y-auto bg-app">
       <header className="flex shrink-0 items-center justify-between px-5 py-4 sm:px-6">
         <Link to="/" className="text-sm font-semibold tracking-tight text-ink">
-          Memora
+          {operator.productName}
         </Link>
         <div className="flex items-center gap-1">
           <Link
@@ -87,7 +93,7 @@ export function PricingPage() {
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 pb-16 pt-8 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Pricing</h1>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-soft">
-          Buy credits to keep using Memora. Prices are in Indian rupees (INR).
+          Buy credits to keep using {operator.productName}. Prices are in Indian rupees (INR).
         </p>
 
         <section aria-labelledby="packs-heading" className="mt-8">
@@ -160,7 +166,7 @@ export function PricingPage() {
             What a credit buys
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-            Credits are the unit Memora uses to meter usage. Chat answers,
+            Credits are the unit {operator.productName} uses to meter usage. Chat answers,
             document indexing and web searches draw from your credit balance as
             you use them. The exact number of credits an action uses depends on
             the model and the length of the request, and is applied

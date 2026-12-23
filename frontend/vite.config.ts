@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv } from 'vite';
+import { createLogger, defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
@@ -17,6 +17,22 @@ export default defineConfig(({ command, mode }) => {
     if (!env.VITE_API_BASE_URL?.trim()) {
       throw new Error(
         'VITE_API_BASE_URL is required for production builds. Set it to the public API root, for example https://api.example.com/api/v1.',
+      );
+    }
+
+    // Public legal/contact pages show clearly marked placeholders when these
+    // are missing, so a miss is visible in the build output without failing it.
+    const requiredOperatorKeys = [
+      'VITE_OPERATOR_NAME',
+      'VITE_SUPPORT_EMAIL',
+      'VITE_OPERATOR_ADDRESS',
+    ];
+    const missingOperatorKeys = requiredOperatorKeys.filter(
+      (key) => !env[key]?.trim(),
+    );
+    if (missingOperatorKeys.length > 0) {
+      createLogger().warn(
+        `[legal] Missing ${missingOperatorKeys.join(', ')}. The public legal and contact pages will display clearly marked placeholders until these build-time variables are set.`,
       );
     }
   }
