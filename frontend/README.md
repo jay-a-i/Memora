@@ -64,15 +64,90 @@ fake timers to exercise schedulers:
 
 ## Configuration
 
-| Variable | Purpose |
-| --- | --- |
-| `VITE_API_BASE_URL` | API root, including the `/api/v1` prefix |
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | yes | API root, including the `/api/v1` prefix |
+| `VITE_OPERATOR_NAME` | yes for legal pages | Operator's name shown on the public legal and contact pages |
+| `VITE_SUPPORT_EMAIL` | yes for legal pages | Support email shown on the public legal and contact pages |
+| `VITE_OPERATOR_ADDRESS` | yes for legal pages | Postal address shown on the public legal and contact pages |
+| `VITE_OPERATOR_PHONE` | no | Optional phone number; the phone line is omitted when empty |
+| `VITE_PRODUCT_NAME` | no | Product name used in page titles and policy text; defaults to `Memora` |
 
 `VITE_API_BASE_URL` is required for `npm run build`. The Vite config fails the
 build when it is missing, and `src/config.ts` also throws if a production
 bundle is somehow created without it, so a deploy cannot silently point at
 `http://localhost:8000`. `npm run dev` keeps the localhost fallback for
 convenience. Copy `.env.example` to `.env` for local development.
+
+The operator values are also read at build time and baked into the bundle.
+Real operator details are never committed to the repository: set them in your
+local `.env` for testing and in the deployment build environment (for example
+Cloudflare Pages project variables) for production. When a required operator
+value is missing, the public pages show a clearly marked placeholder such as
+`[SET VITE_OPERATOR_NAME]` (never `undefined`) and `npm run build` prints a
+warning naming the missing variables, but the build still succeeds.
+
+## Public legal and contact pages
+
+Public routes, readable signed in or out and without API calls:
+
+- `/terms` — Terms of Service
+- `/privacy` — Privacy Policy
+- `/refund-policy` — Cancellation and Refund Policy
+- `/contact` — Contact details and what to include for billing questions
+
+They share `LegalLayout` (title, last-updated date, table of contents on the
+long pages, link back to the app) and `SiteFooter` (Terms, Privacy, Refund
+policy, Contact, Pricing). The footer is also shown on the login, signup,
+email-verification, forgot-password and reset-password pages. The routes are
+lazy-loaded from `src/App.tsx`; `public/_redirects` (`/* /index.html 200`)
+provides the SPA fallback on Cloudflare Pages so direct links and reloads work.
+
+The texts are templates grounded in what the code does, not legal advice. Every
+policy choice the operator must make is a `// DECISION FOR OWNER` constant in
+`src/legal/policy.ts` (see the file for the full list and defaults).
+
+### Preview the pages
+
+```bash
+cd frontend
+cp .env.example .env    # fill in the operator values for a realistic preview
+npm run build
+npm run preview
+```
+
+Open `/terms`, `/privacy`, `/refund-policy` and `/contact` directly (for
+example `http://localhost:4173/terms`), or run `npm run dev` and open them at
+`http://localhost:3000/terms` and the other paths. Operator values are embedded
+at build time, so rerun `npm run build` after changing them.
+
+### Update the "last updated" date
+
+Edit `LEGAL_LAST_UPDATED` in `src/legal/policy.ts` (ISO `YYYY-MM-DD`). The
+formatted date is shown on every legal page. Change it whenever the wording
+changes or before launch.
+
+### Owner checklist before applying for a payment gateway review
+
+1. Fill the build-time env values: `VITE_OPERATOR_NAME`, `VITE_SUPPORT_EMAIL`,
+   `VITE_OPERATOR_ADDRESS`, and optionally `VITE_OPERATOR_PHONE` and
+   `VITE_PRODUCT_NAME`. Do not commit them.
+2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. In
+   particular replace the `JURISDICTION_CITY` placeholder with the real city
+   and confirm the refund window, expiry rule, response time, refund timeline
+   and liability cap/floor are what you intend to offer.
+3. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
+   Contact page against the real product, hosting and payment setup; update any
+   statement that no longer matches what the service does.
+4. Have the texts reviewed by a qualified person (for example a lawyer) if
+   possible. They are templates, not legal advice.
+5. Deploy the frontend build with the values set and confirm the build output
+   no longer warns about missing operator variables.
+6. Open every page logged out in a private/incognito window: `/terms`,
+   `/privacy`, `/refund-policy`, `/contact` and `/pricing`, plus the footer
+   links on login and signup. Check that no placeholders remain, the contact
+   email is a working `mailto:` link, the last-updated date is visible and
+   reloading each URL directly works.
 
 Authentication uses the backend's PostgreSQL-backed HttpOnly
 `memora_session` cookie. Every request — including the SSE `fetch()` — sends
