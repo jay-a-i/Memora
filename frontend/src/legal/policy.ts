@@ -46,9 +46,13 @@ export const SUPPORT_RESPONSE_TIME = 'within 3 business days';
 export const REFUND_TIMELINE =
   'typically within 5 to 10 business days depending on your bank';
 
-// DECISION FOR OWNER: Liability cap in the Terms. Default: the amount the user
-// paid for credits during the 12 months before the event giving rise to the
-// claim, with a minimum floor of INR 1,000. This is a template default for a
-// solo operator and should be reviewed by a qualified person.
+// DECISION FOR OWNER: Look-back period for the liability cap in the Terms.
+// Default: 12 months of paid credit purchases before the event giving rise to
+// the claim. This is a template default for a solo operator and should be
+// reviewed by a qualified person.
 export const LIABILITY_CAP_MONTHS = 12;
+
+// DECISION FOR OWNER: Minimum liability floor in the Terms, used when the
+// user has paid less than this in the look-back period.
+// Default: INR 1,000. Review with a qualified person alongside the cap.
 export const LIABILITY_FLOOR_INR = 1_000;

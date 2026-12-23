@@ -58,8 +58,8 @@ const LEGAL_ROUTES = [
   },
   {
     path: '/refund-policy',
-    heading: 'Cancellation & Refund Policy',
-    title: 'Cancellation & Refund Policy — Memora',
+    heading: 'Cancellation and Refund Policy',
+    title: 'Cancellation and Refund Policy — Memora',
     description: 'How credit purchases, cancellations and refunds work for Memora.',
   },
   {
