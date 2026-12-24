@@ -37,6 +37,20 @@ const PricingPage = lazy(() =>
     default: module.PricingPage,
   })),
 );
+const TermsPage = lazy(() =>
+  import('./pages/TermsPage').then((module) => ({ default: module.TermsPage })),
+);
+const PrivacyPage = lazy(() =>
+  import('./pages/PrivacyPage').then((module) => ({ default: module.PrivacyPage })),
+);
+const RefundPolicyPage = lazy(() =>
+  import('./pages/RefundPolicyPage').then((module) => ({
+    default: module.RefundPolicyPage,
+  })),
+);
+const ContactPage = lazy(() =>
+  import('./pages/ContactPage').then((module) => ({ default: module.ContactPage })),
+);
 
 /**
  * Routing.
@@ -161,6 +175,11 @@ export function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         {/* Public pricing page: no session required. */}
         <Route path="/pricing" element={<PricingPage />} />
+        {/* Public legal pages: readable signed in or signed out. */}
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/refund-policy" element={<RefundPolicyPage />} />
+        <Route path="/contact" element={<ContactPage />} />
         <Route
           path="/c/:sessionId"
           element={

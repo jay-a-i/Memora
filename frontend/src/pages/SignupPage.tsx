@@ -24,12 +24,18 @@ export function SignupPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [agreed, setAgreed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
+
+    if (!agreed) {
+      setError('Please agree to the Terms and the Privacy Policy to continue.');
+      return;
+    }
 
     if (password !== confirm) {
       setError('The passwords do not match.');
@@ -59,14 +65,6 @@ export function SignupPage() {
           <Link to="/login" className="font-medium text-ink underline underline-offset-2">
             Sign in
           </Link>
-          <span className="mt-2 block">
-            <Link
-              to="/pricing"
-              className="text-[11px] font-medium text-ink-muted underline-offset-2 hover:text-ink hover:underline"
-            >
-              Pricing
-            </Link>
-          </span>
         </>
       }
     >
@@ -125,6 +123,38 @@ export function SignupPage() {
           placeholder="Repeat your password"
           disabled={pending}
         />
+
+        <label
+          htmlFor="signup-consent"
+          className="flex items-start gap-2.5 text-xs leading-relaxed text-ink-soft"
+        >
+          <input
+            id="signup-consent"
+            type="checkbox"
+            name="consent"
+            checked={agreed}
+            onChange={(event) => setAgreed(event.target.checked)}
+            disabled={pending}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-line accent-[var(--text-primary)]"
+          />
+          <span>
+            By creating an account you agree to the{' '}
+            <Link
+              to="/terms"
+              className="font-medium text-ink underline underline-offset-2"
+            >
+              Terms
+            </Link>{' '}
+            and the{' '}
+            <Link
+              to="/privacy"
+              className="font-medium text-ink underline underline-offset-2"
+            >
+              Privacy Policy
+            </Link>
+            .
+          </span>
+        </label>
 
         {error && <FormError>{error}</FormError>}
 

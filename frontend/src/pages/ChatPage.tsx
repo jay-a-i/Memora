@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { SiteFooter } from '../components/layout/SiteFooter';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../components/chat/MessageList';
 import { MessageComposer } from '../components/chat/MessageComposer';
@@ -413,17 +414,7 @@ export function ChatPage() {
           onStop={chat.stop}
         />
 
-        <footer className="flex shrink-0 items-center justify-center gap-3 border-t border-line px-3 py-1.5 text-[11px] text-ink-muted">
-          <Link to="/pricing" className="underline-offset-2 hover:text-ink hover:underline">
-            Pricing
-          </Link>
-          <Link
-            to="/refund-policy"
-            className="underline-offset-2 hover:text-ink hover:underline"
-          >
-            Refund policy
-          </Link>
-        </footer>
+        <SiteFooter className="shrink-0 border-t border-line px-3 py-1.5" />
       </main>
 
       {/* Drawer navigation below the md breakpoint. */}

@@ -6,6 +6,7 @@ import { FormError } from '../components/ui/FormError';
 import { TextField } from '../components/ui/TextField';
 import { ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { operator } from '../config';
 
 interface LocationState {
   from?: string;
@@ -48,18 +49,10 @@ export function LoginPage() {
       subtitle="Sign in to continue to your conversations and documents."
       footer={
         <>
-          New to Memora?{' '}
+          New to {operator.productName}?{' '}
           <Link to="/signup" className="font-medium text-ink underline underline-offset-2">
             Create an account
           </Link>
-          <span className="mt-2 block">
-            <Link
-              to="/pricing"
-              className="text-[11px] font-medium text-ink-muted underline-offset-2 hover:text-ink hover:underline"
-            >
-              Pricing
-            </Link>
-          </span>
         </>
       }
     >

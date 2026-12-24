@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
+import { operator } from '../../config';
 import { useTheme } from '../../hooks/useTheme';
+import { SiteFooter } from '../layout/SiteFooter';
 import { IconMoon, IconSun } from '../ui/Icon';
 
 interface AuthLayoutProps {
@@ -17,7 +19,9 @@ export function AuthLayout({ title, subtitle, children, footer }: AuthLayoutProp
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-app">
       <header className="flex shrink-0 items-center justify-between px-5 py-4 sm:px-6">
-        <span className="text-sm font-semibold tracking-tight text-ink">Memora</span>
+        <span className="text-sm font-semibold tracking-tight text-ink">
+          {operator.productName}
+        </span>
         <button
           type="button"
           onClick={toggleTheme}
@@ -42,6 +46,7 @@ export function AuthLayout({ title, subtitle, children, footer }: AuthLayoutProp
           </div>
 
           {footer && <div className="mt-5 text-center text-xs text-ink-soft">{footer}</div>}
+          <SiteFooter className="mt-6" />
         </div>
       </main>
     </div>
