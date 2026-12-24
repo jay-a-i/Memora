@@ -4,7 +4,6 @@ import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
 import {
   CREDIT_EXPIRY_DAYS,
-  JURISDICTION_CITY,
   LIABILITY_CAP_MONTHS,
   LIABILITY_FLOOR_INR,
   MINIMUM_AGE,
@@ -280,7 +279,7 @@ export function TermsPage() {
 
       <LegalSection id="governing-law" title="Governing law">
         <p>
-          These Terms are governed by the laws of India. Courts at {JURISDICTION_CITY} have
+          These Terms are governed by the laws of India. Courts at {operator.jurisdictionCity} have
           exclusive jurisdiction over disputes arising from these Terms or the service,
           subject to any mandatory rights you have under applicable law.
         </p>

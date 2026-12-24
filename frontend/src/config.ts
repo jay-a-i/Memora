@@ -42,6 +42,7 @@ export const REQUIRED_OPERATOR_ENV_KEYS = [
   'VITE_OPERATOR_NAME',
   'VITE_SUPPORT_EMAIL',
   'VITE_OPERATOR_ADDRESS',
+  'VITE_JURISDICTION_CITY',
 ] as const;
 
 export interface OperatorConfig {
@@ -55,6 +56,10 @@ export interface OperatorConfig {
   address: string;
   /** Optional phone number; empty string when not configured. */
   phone: string;
+  /** City whose courts have jurisdiction under the Terms, or placeholder. */
+  jurisdictionCity: string;
+  /** Hosting region shown in the Privacy Policy, or null when not configured. */
+  hostingRegion: string | null;
   /** True when supportEmail is a configured value rather than a placeholder. */
   hasSupportEmail: boolean;
   /** True when phone has been configured. */
@@ -67,6 +72,8 @@ export function resolveOperatorConfig(env: EnvSource): OperatorConfig {
   const supportEmail = readEnv(env, 'VITE_SUPPORT_EMAIL');
   const address = readEnv(env, 'VITE_OPERATOR_ADDRESS');
   const phone = readEnv(env, 'VITE_OPERATOR_PHONE');
+  const jurisdictionCity = readEnv(env, 'VITE_JURISDICTION_CITY');
+  const hostingRegion = readEnv(env, 'VITE_HOSTING_REGION');
 
   return {
     productName,
@@ -74,6 +81,8 @@ export function resolveOperatorConfig(env: EnvSource): OperatorConfig {
     supportEmail: supportEmail || '[SET VITE_SUPPORT_EMAIL]',
     address: address || '[SET VITE_OPERATOR_ADDRESS]',
     phone,
+    jurisdictionCity: jurisdictionCity || '[SET VITE_JURISDICTION_CITY]',
+    hostingRegion: hostingRegion || null,
     hasSupportEmail: supportEmail.length > 0,
     hasPhone: phone.length > 0,
   };

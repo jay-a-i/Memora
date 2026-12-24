@@ -11,6 +11,8 @@ vi.mock('../src/config', () => ({
     supportEmail: '[SET VITE_SUPPORT_EMAIL]',
     address: '[SET VITE_OPERATOR_ADDRESS]',
     phone: '',
+    jurisdictionCity: '[SET VITE_JURISDICTION_CITY]',
+    hostingRegion: null,
     hasSupportEmail: false,
     hasPhone: false,
   },

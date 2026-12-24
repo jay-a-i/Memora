@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { LegalLayout, LegalSection, type LegalTocItem } from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
-import { HOSTING_REGION, MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
+import { MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 const TOC: readonly LegalTocItem[] = [
   { id: 'overview', label: 'Overview' },
@@ -239,8 +239,8 @@ export function PrivacyPage() {
           server. Redis holds short-lived rate-limit counters and is configured without
           disk persistence in the provided deployment.
         </p>
-        {HOSTING_REGION !== null && (
-          <p>Data is stored on servers in {HOSTING_REGION}.</p>
+        {operator.hostingRegion !== null && (
+          <p>Data is stored on servers in {operator.hostingRegion}.</p>
         )}
         <p>
           Data is kept while your account is open. You can delete individual documents and

@@ -211,18 +211,22 @@ describe('operator config', () => {
     expect(resolved.supportEmail).toBe('[SET VITE_SUPPORT_EMAIL]');
     expect(resolved.address).toBe('[SET VITE_OPERATOR_ADDRESS]');
     expect(resolved.phone).toBe('');
+    expect(resolved.jurisdictionCity).toBe('[SET VITE_JURISDICTION_CITY]');
+    expect(resolved.hostingRegion).toBeNull();
     expect(resolved.hasSupportEmail).toBe(false);
     expect(resolved.hasPhone).toBe(false);
     expect(JSON.stringify(resolved)).not.toContain('undefined');
   });
 
-  it('trims configured values and keeps the phone optional', () => {
+  it('trims configured values and keeps optional values optional', () => {
     const resolved = resolveOperatorConfig({
       VITE_PRODUCT_NAME: '  Memora Notes  ',
       VITE_OPERATOR_NAME: '  A. Operator  ',
       VITE_SUPPORT_EMAIL: '  support@example.com ',
       VITE_OPERATOR_ADDRESS: '  1 Example Road, Example City  ',
       VITE_OPERATOR_PHONE: '  +91 00000 00000 ',
+      VITE_JURISDICTION_CITY: '  Bengaluru  ',
+      VITE_HOSTING_REGION: '  Asia Pacific (Sydney)  ',
     });
 
     expect(resolved.productName).toBe('Memora Notes');
@@ -230,7 +234,13 @@ describe('operator config', () => {
     expect(resolved.supportEmail).toBe('support@example.com');
     expect(resolved.address).toBe('1 Example Road, Example City');
     expect(resolved.phone).toBe('+91 00000 00000');
+    expect(resolved.jurisdictionCity).toBe('Bengaluru');
+    expect(resolved.hostingRegion).toBe('Asia Pacific (Sydney)');
     expect(resolved.hasSupportEmail).toBe(true);
     expect(resolved.hasPhone).toBe(true);
+  });
+
+  it('omits the hosting region when its env value is blank', () => {
+    expect(resolveOperatorConfig({ VITE_HOSTING_REGION: '   ' }).hostingRegion).toBeNull();
   });
 });

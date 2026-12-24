@@ -21,18 +21,21 @@ export default defineConfig(({ command, mode }) => {
     }
 
     // Public legal/contact pages show clearly marked placeholders when these
-    // are missing, so a miss is visible in the build output without failing it.
-    const requiredOperatorKeys = [
-      'VITE_OPERATOR_NAME',
-      'VITE_SUPPORT_EMAIL',
-      'VITE_OPERATOR_ADDRESS',
+    // are missing, so a miss is visible in one warning without failing the build.
+    const requiredOperatorKeys: ReadonlyArray<readonly [key: string, label: string]> = [
+      ['VITE_OPERATOR_NAME', 'operator name'],
+      ['VITE_SUPPORT_EMAIL', 'support email'],
+      ['VITE_OPERATOR_ADDRESS', 'operator address'],
+      ['VITE_JURISDICTION_CITY', 'jurisdiction city'],
     ];
     const missingOperatorKeys = requiredOperatorKeys.filter(
-      (key) => !env[key]?.trim(),
+      ([key]) => !env[key]?.trim(),
     );
     if (missingOperatorKeys.length > 0) {
       createLogger().warn(
-        `[legal] Missing ${missingOperatorKeys.join(', ')}. The public legal and contact pages will display clearly marked placeholders until these build-time variables are set.`,
+        `[legal] Missing operator build variables: ${missingOperatorKeys
+          .map(([key, label]) => `${key} (${label})`)
+          .join(', ')}. The public legal and contact pages will display clearly marked placeholders until these build-time variables are set; redeploy after setting them.`,
       );
     }
   }

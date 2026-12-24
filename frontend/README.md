@@ -72,6 +72,8 @@ fake timers to exercise schedulers:
 | `VITE_OPERATOR_ADDRESS` | yes for legal pages | Postal address shown on the public legal and contact pages |
 | `VITE_OPERATOR_PHONE` | no | Optional phone number; the phone line is omitted when empty |
 | `VITE_PRODUCT_NAME` | no | Product name used in page titles and policy text; defaults to `Memora` |
+| `VITE_JURISDICTION_CITY` | yes for legal pages | City whose courts have jurisdiction under the Terms; shows `[SET VITE_JURISDICTION_CITY]` when missing |
+| `VITE_HOSTING_REGION` | no | Optional hosting region shown in the Privacy Policy (for example `Asia Pacific (Sydney)`); the region sentence is omitted when empty |
 
 `VITE_API_BASE_URL` is required for `npm run build`. The Vite config fails the
 build when it is missing, and `src/config.ts` also throws if a production
@@ -83,9 +85,11 @@ The operator values are also read at build time and baked into the bundle.
 Real operator details are never committed to the repository: set them in your
 local `.env` for testing and in the deployment build environment (Cloudflare
 Workers build variables) for production. When a required operator
-value is missing, the public pages show a clearly marked placeholder such as
-`[SET VITE_OPERATOR_NAME]` (never `undefined`) and `npm run build` prints a
-warning naming the missing variables, but the build still succeeds.
+value (`VITE_OPERATOR_NAME`, `VITE_SUPPORT_EMAIL`, `VITE_OPERATOR_ADDRESS` or
+`VITE_JURISDICTION_CITY`) is missing, the public pages show a clearly marked
+placeholder such as `[SET VITE_OPERATOR_NAME]` (never `undefined`) and
+`npm run build` prints one consolidated warning naming every missing variable,
+but the build still succeeds.
 
 ## Public legal and contact pages
 
@@ -131,12 +135,12 @@ changes or before launch.
 ### Owner checklist before applying for a payment gateway review
 
 1. Fill the build-time env values: `VITE_OPERATOR_NAME`, `VITE_SUPPORT_EMAIL`,
-   `VITE_OPERATOR_ADDRESS`, and optionally `VITE_OPERATOR_PHONE` and
-   `VITE_PRODUCT_NAME`. Do not commit them.
-2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. In
-   particular replace the `JURISDICTION_CITY` placeholder with the real city
-   and confirm the refund window, expiry rule, response time, refund timeline
-   and liability cap/floor are what you intend to offer.
+   `VITE_OPERATOR_ADDRESS`, `VITE_JURISDICTION_CITY`, and optionally
+   `VITE_OPERATOR_PHONE`, `VITE_PRODUCT_NAME` and `VITE_HOSTING_REGION`.
+   Do not commit them.
+2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. Confirm
+   the refund window, expiry rule, response time, refund timeline and liability
+   cap/floor are what you intend to offer.
 3. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
    Contact page against the real product, hosting and payment setup; update any
    statement that no longer matches what the service does.
@@ -180,9 +184,33 @@ configures the Worker (`name` `memora`, `assets.directory` `./dist`,
 | Build output directory | `dist` |
 | Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Worker build defaults otherwise) |
 
+### Cloudflare build variables
+
+Set **every** variable below in the Cloudflare dashboard under **Settings >
+Variables and Secrets > Build variables** for the Worker (the same values go
+in your local `frontend/.env` for development). All of them are read by Vite
+**at build time** and baked into the bundle, so **changing any value requires
+redeploying** the Worker; editing a variable alone does not update the live
+site.
+
+| Variable | Required | Example value | Purpose |
+| --- | --- | --- | --- |
+| `VITE_API_BASE_URL` | yes | `https://api.example.com/api/v1` | API root, including the `/api/v1` prefix |
+| `VITE_OPERATOR_NAME` | yes | `Asha Rao` | Operator's name on the legal and contact pages |
+| `VITE_SUPPORT_EMAIL` | yes | `support@example.com` | Support email shown on the legal and contact pages |
+| `VITE_OPERATOR_ADDRESS` | yes | `1 Example Road, Example City, India` | Postal address shown on the legal and contact pages |
+| `VITE_OPERATOR_PHONE` | no | `+91 98765 43210` | Optional phone number; omit the line when empty |
+| `VITE_PRODUCT_NAME` | no | `Memora` | Product name in titles and policy text; defaults to `Memora` |
+| `VITE_JURISDICTION_CITY` | yes | `Bengaluru` | City whose courts have jurisdiction under the Terms |
+| `VITE_HOSTING_REGION` | no | `Asia Pacific (Mumbai)` | Optional region shown in the Privacy Policy; omitted when empty |
+
 `VITE_API_BASE_URL` is read **at build time** and baked into the bundle:
-changing the API domain means changing the variable and rebuilding, not
-just editing a served config file. SPA deep links are handled by
+changing the API domain means changing the variable and redeploying, not
+just editing a served config file. The same applies to every variable in the
+table above, including the legal/contact values.
+
+The Worker's custom domain `app.<DOMAIN>` is added under the Worker's
+**Settings > Domains & Routes** in the Cloudflare dashboard. SPA deep links are handled by
 `wrangler.jsonc` (`assets.not_found_handling: "single-page-application"`), and
 `public/_headers` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
@@ -193,9 +221,6 @@ a future CSP must also allow `https://checkout.razorpay.com` for `script-src`
 and `frame-src` and `https://api.razorpay.com` for `connect-src` (Razorpay
 Checkout is loaded lazily from that origin only when the Buy credits dialog
 opens).
-
-The Worker's custom domain `app.<DOMAIN>` is added under the Worker's
-**Settings > Domains & Routes** in the Cloudflare dashboard.
 
 Backend settings that make the two-subdomain shape work (all in
 `deploy/.env.production`): `FRONTEND_URL=https://app.<DOMAIN>`,
