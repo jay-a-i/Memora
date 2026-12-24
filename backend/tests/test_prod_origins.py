@@ -1,6 +1,6 @@
 """Two-subdomain production shape: app.<domain> calling api.<domain>.
 
-The frontend is served from one subdomain (Cloudflare Pages) and the API
+The frontend is served from one subdomain (Cloudflare Workers static assets) and the API
 from another (the VM), under one registrable domain so the HttpOnly
 session cookie stays same-site. This pins exactly which backend settings
 make that work — ``FRONTEND_URL``/``CORS_ORIGINS`` naming the app origin,

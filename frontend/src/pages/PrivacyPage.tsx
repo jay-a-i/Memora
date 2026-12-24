@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { LegalLayout, LegalSection, type LegalTocItem } from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
-import { MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
+import { HOSTING_REGION, MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 const TOC: readonly LegalTocItem[] = [
   { id: 'overview', label: 'Overview' },
@@ -197,20 +197,19 @@ export function PrivacyPage() {
 
         <h3>Cloudflare</h3>
         <p>
-          Cloudflare hosts the static frontend through Cloudflare Pages and provides DNS
-          for the service domains. Cloudflare therefore handles standard web request data
-          for the frontend, such as IP address, browser and request headers. The API
-          hostname is set to DNS-only in the deployment guide, so API traffic goes to the
-          cloud server directly after DNS resolution. The static frontend does not hold
-          account data.
+          The static frontend is hosted on Cloudflare (Workers static assets and
+          DNS), which also provides DNS for the service domains. Cloudflare
+          therefore handles standard web request data for the frontend, such as IP
+          address, browser and request headers. The API hostname is set to DNS-only in
+          the deployment guide, so API traffic goes to the cloud server directly after
+          DNS resolution. The static frontend does not hold account data.
         </p>
 
-        <h3>Cloud server provider</h3>
+        <h3>Cloud hosting provider</h3>
         <p>
           The API, PostgreSQL database, Redis, application logs, temporary uploads and
-          backups run on a cloud server, which the repository&apos;s deployment guide
-          configures on Oracle Cloud Infrastructure. The cloud provider hosts that
-          infrastructure and the data stored on it.
+          backups run on a cloud server hosted on Amazon Web Services (AWS). AWS hosts
+          that infrastructure and the data stored on it.
         </p>
 
         <h3>Razorpay</h3>
@@ -240,6 +239,9 @@ export function PrivacyPage() {
           server. Redis holds short-lived rate-limit counters and is configured without
           disk persistence in the provided deployment.
         </p>
+        {HOSTING_REGION !== null && (
+          <p>Data is stored on servers in {HOSTING_REGION}.</p>
+        )}
         <p>
           Data is kept while your account is open. You can delete individual documents and
           conversations in the app; deleting a document cascades to its chunks and

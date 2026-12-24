@@ -24,6 +24,12 @@ export const MINIMUM_AGE = 18;
 // [SET JURISDICTION_CITY] with the operator's chosen city before launch.
 export const JURISDICTION_CITY = '[SET JURISDICTION_CITY]';
 
+// DECISION FOR OWNER: Cloud hosting region shown in the Privacy Policy.
+// Default: null, which omits any region statement because the repository has
+// no region fact to state. When set (for example 'Asia Pacific (Sydney)'), the
+// Privacy Policy states "Data is stored on servers in <region>".
+export const HOSTING_REGION: string | null = null;
+
 // DECISION FOR OWNER: Number of days after purchase during which unused
 // credits from that purchase can be refunded on request.
 // Default: 7 days, matching the task's suggested default.

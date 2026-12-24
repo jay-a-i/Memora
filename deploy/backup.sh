@@ -14,8 +14,9 @@
 #
 # Dumps are a single database's data, not a VM image: copy them off the VM
 # regularly (rsync/scp/rclone to wherever you keep archives) — see
-# "Backups and restore" in deploy/README.md. A dump left only on a VM that
-# Oracle reclaims is no backup at all.
+# "Backups and restore" in deploy/README.md. A dump left only on a VM that can
+# be suspended or lost (for example when AWS Free plan credits expire) is no
+# backup at all.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

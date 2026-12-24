@@ -105,7 +105,7 @@ jobs:
       - name: Run integration tests
         run: uv run pytest -m integration -q
 
-  # Production runs on an arm64 VM (Oracle Always Free Ampere A1). Build the
+  # Production runs on an arm64 AWS EC2 t4g.small instance. Build the
   # backend image for linux/arm64 under QEMU, migrate an empty database
   # with it, then boot it on the test services with a filled-in copy of
   # the production env example and require the health endpoint to answer.

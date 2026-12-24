@@ -4,8 +4,9 @@ Description=Nightly Memora PostgreSQL backup (03:30, jittered)
 [Timer]
 OnCalendar=*-*-* 03:30:00
 RandomizedDelaySec=15min
-# Run at the next boot if the VM was off at 03:30 (Oracle may reclaim or
-# stop instances; a missed night should not silently skip a backup).
+# Run at the next boot if the VM was off at 03:30 (AWS Free plan credits can
+# expire and suspend the account, or the instance may be stopped; a missed
+# night should not silently skip a backup).
 Persistent=true
 Unit=app-backup.service
 

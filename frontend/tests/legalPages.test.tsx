@@ -184,6 +184,24 @@ describe('signup consent', () => {
   });
 });
 
+describe('privacy hosting facts', () => {
+  it('names AWS and Cloudflare Workers and omits a hosting region when none is configured', async () => {
+    mockAuth();
+
+    render(
+      <MemoryRouter initialEntries={['/privacy']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { level: 1, name: 'Privacy Policy' });
+    expect(screen.getByText(/Amazon Web Services \(AWS\)/)).toBeTruthy();
+    expect(screen.getByText(/Workers static assets and\s+DNS/)).toBeTruthy();
+    expect(screen.queryByText(/Data is stored on servers in/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Oracle|Cloudflare Pages/);
+  });
+});
+
 describe('operator config', () => {
   it('shows clearly marked placeholders instead of undefined when values are missing', () => {
     const resolved = resolveOperatorConfig({});

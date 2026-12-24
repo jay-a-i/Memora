@@ -1,11 +1,11 @@
 # Production deployment runbook
 
-This stack runs the whole backend on **one small VM** and serves the
-frontend from **Cloudflare Pages**:
+This stack runs the whole backend on **one small AWS EC2 instance** and serves
+the frontend from a **Cloudflare Workers static-assets project**:
 
 ```text
-Browser ──► https://app.<DOMAIN>        (Cloudflare Pages, static build)
-Browser ──► https://api.<DOMAIN>        (Caddy :443 on the VM)
+Browser ──► https://app.<DOMAIN>        (Cloudflare Workers static assets)
+Browser ──► https://api.<DOMAIN>        (Caddy :443 on the EC2 instance)
                                       └─► backend:8000 (one process)
                                             ├─► postgres (pgvector, internal)
                                             └─► redis (internal, rate limits)
@@ -20,123 +20,120 @@ without reading `backend/README.md` ("Deployment constraints").
 Work through the sections in order the first time. Later, day-2 operations
 are [Updates](#updates-and-rollback) and [Backups](#backups-and-restore).
 
-> **⚠️ Read before you rely on this VM: Oracle Always Free instances can be
-> reclaimed when idle.** Oracle periodically reclaims idle Always Free
-> compute instances. Read Oracle's *current* rules in your account/console
-> before trusting this VM with anything you cannot afford to lose — rules
-> and thresholds change, and other operators often suggest upgrading to
-> Pay As You Go to avoid reclamation. Treat that as a community suggestion
-> to evaluate, not a fact. What protects you either way: the nightly
-> off-VM backups below, and keeping your real secrets (provider keys) only
-> in the provider dashboards, where you can rotate them on a new VM.
+> **⚠️ Read before you rely on this VM: AWS Free plan credits are temporary.**
+> AWS Free plan credits last **at most six months**. When they run out, or if
+> you exceed the free-plan limits, the account is suspended unless you upgrade
+> to a paid account. Read the current AWS Free plan terms in your account
+> before trusting this VM with anything you cannot afford to lose. What
+> protects you either way: the nightly off-VM backups below, and keeping your
+> real secrets (provider keys) only in the provider dashboards, where you can
+> rotate them on a new VM.
 
-## 1. Create the Oracle account and pick a home region
+## 1. Create the AWS account and launch the instance
 
-1. Create an Oracle Cloud account (Always Free tier).
-2. When prompted, pick a **home region near your users** (for example a
-   region in India if your users are there). The home region **cannot be
-   changed later**, and Always Free Ampere A1 capacity is per home region.
-3. Add a payment card when asked (required to activate Always Free
-   resources; you are not agreeing to paid usage).
+1. Create an AWS account and pick a **region near your users** (for example
+   Mumbai or Singapore if your users are in India). An instance cannot move
+   regions later, and cross-region traffic adds latency.
+2. **AWS Free plan notes:** credits last **at most six months**; after that the
+   account is suspended unless you upgrade to a paid plan. Keep off-server
+   backups (see [Backups and restore](#backups-and-restore)) so a suspension or
+   lost instance is recoverable.
+3. **EC2 → Launch instance** with:
+   - AMI: **Ubuntu Server 24.04 LTS** (Canonical), **64-bit (Arm)**.
+   - Instance type: **t4g.small** (2 vCPU Arm, 2 GB RAM).
+   - Key pair: create a new key pair and download the `.pem` private key (or
+     reuse one you already own). Save the private key somewhere safe;
+     password SSH login is disabled on the Ubuntu image.
+   - Network settings / security group: see step 2 below before launching; the
+     security group restricts SSH to your IP and opens only 80/443.
+   - Storage: **30 GiB gp3** root volume.
+4. Launch and wait until the instance state is **Running**.
+5. **Elastic IP:** allocate an Elastic IP and associate it with the instance so
+   the public IPv4 address stays fixed across stop/start. Note it down — it is
+   your Cloudflare DNS target for `api.<DOMAIN>`.
 
-## 2. Create the Ampere A1 instance
+**Architecture cannot be changed in place.** To move to x86 later, launch a new
+x86 instance, restore the latest backup onto it, and point DNS at its Elastic
+IP; an existing instance cannot switch CPU architecture.
 
-1. **Compute → Instances → Create instance.**
-2. Image: **Ubuntu 24.04** (Canonical). Shape: **Ampere (ARM) →
-   VM.Standard.A1.Flex**, 2 OCPU / 12 GB RAM (the Always Free maximum).
-3. Boot volume: 50 GB is a comfortable start (free allowance is pooled
-   across boot + block volumes; leave headroom for Docker images and
-   dumps). Larger is fine, but remember backups must leave the VM anyway.
-4. Networking: assign a public IPv4 address. Note it down — it is your
-   Cloudflare DNS target and it changes if the instance is recreated.
-5. SSH keys: **add your public key only; disable password authentication**
-   (default for the cloud image). Save the matching private key somewhere
-   safe; there is no password fallback.
-6. Create. Wait until the instance state is **Running**.
+### Connect over SSH
 
-### "Out of host capacity" error
+The Ubuntu AMI's default user is **`ubuntu`**. From Windows PowerShell, fix the
+`.pem` file permissions with `icacls` before connecting:
 
-If creation fails with *Out of host capacity*, the region/availability
-domain is simply full right now — this is common for Always Free A1 and
-not a mistake in your form. Workarounds, in order:
-
-- Retry in a **different availability domain** in the same home region.
-- Retry at different times of day for a few days (capacity frees up as
-  instances are reclaimed — the same mechanism warned about above).
-- Keep requests minimal and identical each attempt (same shape/image);
-  scripting retries is common, but stay within Oracle's terms.
-- Only as a last resort, consider a different home region — remember it
-  can never be changed afterwards and decides where Always Free capacity
-  and latency live.
-
-## 3. Open the network: security list **and** instance firewall
-
-Both layers must allow the same ports; either one alone blocks traffic.
-
-**VCN security list** (Networking → Virtual Cloud Networks → your VCN →
-Security Lists) — add ingress rules:
-
-| Source | Protocol/port | Purpose |
-| --- | --- | --- |
-| `0.0.0.0/0` | TCP 80 | HTTP → HTTPS redirect + ACME challenges |
-| `0.0.0.0/0` | TCP 443 (and UDP 443) | HTTPS API |
-| `<your-IP>/32` | TCP 22 | SSH, only from where you administer from |
-
-**Instance firewall**: Oracle Ubuntu images ship restrictive `iptables`
-rules (an `INPUT` chain that drops most inbound traffic), persisted via
-`netfilter-persistent`. HTTP/HTTPS may still be blocked after the
-security list allows them. From your SSH session, add the holes
-*above* the existing drop rule, then persist — carefully, without
-locking yourself out (your established SSH accept rule must stay, and
-test a second session before closing the first):
-
-```bash
-sudo iptables -I INPUT -p tcp --dport 22 -s YOUR.IP.ADDRESS/32 -j ACCEPT
-sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
-sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
-sudo netfilter-persistent save
-sudo iptables -L INPUT -n --line-numbers   # verify order: ACCEPTs before the final DROP
+```powershell
+$key = "$env:USERPROFILE\Downloads\memora-key.pem"
+icacls $key /inheritance:r
+icacls $key /grant:r "$($env:USERNAME):(R)"
+ssh -i $key ubuntu@<ELASTIC-IP>
 ```
 
-Do not flush the table (`iptables -F`) — you would remove Oracle's
-baseline rules (including loopback and established-connection handling)
-and can lock yourself out of the instance.
+Without those `icacls` lines, OpenSSH refuses the key as "too open". On macOS
+or Linux use `chmod 400` on the key instead.
 
-## 4. First boot: user, updates, swap, Docker
+## 2. Open the network: EC2 security group
 
-SSH in with your key (`ssh ubuntu@<VM-IP>`), then:
+Edit the instance's **security group** inbound rules:
+
+| Type | Protocol/port | Source | Purpose |
+| --- | --- | --- | --- |
+| SSH | TCP 22 | `<your-IP>/32` | SSH, only from the operator's IP |
+| HTTP | TCP 80 | `0.0.0.0/0` | HTTP → HTTPS redirect + ACME challenges |
+| HTTPS | TCP 443 | `0.0.0.0/0` | HTTPS API |
+| Custom UDP | UDP 443 | `0.0.0.0/0` | HTTP/3 (QUIC) |
+
+There is no separate instance firewall configuration step: the Ubuntu 24.04
+AMI does not ship restrictive `iptables` rules, so the security group is the
+network gate. Do not widen SSH to `0.0.0.0/0`; update the rule if your IP
+changes.
+
+## 3. First boot: user, updates, swap, Docker
+
+SSH in as `ubuntu` with the key above. You can keep using `ubuntu` or create an
+optional named, non-root `deploy` account for day-to-day work. The commands
+below use `<user>` where that choice matters — substitute `ubuntu` or `deploy`.
 
 ```bash
-# A named, non-root operator account (you will deploy as this user;
-# keep the ubuntu account as the break-glass account).
+# Optional: a named operator account (keep ubuntu as the break-glass account).
 sudo adduser deploy
 sudo usermod -aG sudo deploy
+```
 
+Now, as the user you will deploy with:
+
+```bash
 # Automatic security updates.
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades
 sudo dpkg-reconfigure -plow unattended-upgrades   # enable if prompted
 
-# A small swap file (the arm64 image build spikes memory; 4 GB is enough
-# as a safety net, not as RAM).
+# The instance has 2 GB RAM, so keep a 4 GB swap file as a safety net for
+# the arm64 image build; it is not a substitute for RAM. Once the stack is
+# running, watch memory with `free -h` and `docker stats`.
 sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile
 sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 # Docker Engine + Compose plugin (official convenience script), then let
-# the deploy user run it. Note: membership in the docker group is
-# effectively root-equivalent — that's accepted for a single-operator VM.
+# your SSH user run it. Replace <user> with ubuntu or deploy. Membership in
+# the docker group is effectively root-equivalent — that's accepted for a
+# single-operator VM.
 curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker deploy
+sudo usermod -aG docker <user>
 ```
 
-Log out and back in as `deploy` (for the group to take effect), then
-verify: `docker version` and `docker compose version`.
+If `docker` reports a permission error ("permission denied while trying to
+connect to the Docker daemon socket"), log out and back in — or run
+`newgrp docker` — so the new group membership takes effect. Then verify:
+`docker version` and `docker compose version`.
 
-## 5. Clone and configure
+## 4. Clone and configure
+
+Run this as the same user (`ubuntu` or the optional `deploy`) that you added
+to the `docker` group:
 
 ```bash
-sudo mkdir -p /opt/memora && sudo chown deploy:deploy /opt/memora
+sudo mkdir -p /opt/memora && sudo chown "$USER":"$USER" /opt/memora
 git clone <your-repo-url> /opt/memora
 cd /opt/memora
 cp deploy/.env.production.example deploy/.env.production
@@ -176,7 +173,7 @@ docker compose --env-file deploy/.env.production \
   -f deploy/docker-compose.prod.yml config --quiet && echo "compose OK"
 ```
 
-## 6. DNS (Cloudflare, DNS only at first)
+## 5. DNS (Cloudflare, DNS only at first)
 
 In the Cloudflare dashboard for your domain, add:
 
@@ -188,10 +185,10 @@ DNS-only is deliberate at first: the proxy's timeouts and body-size caps
 interfere with long SSE streams and 25 MB uploads, while Caddy terminates
 TLS at the origin and gets a public certificate for `api.<DOMAIN>`
 automatically once DNS resolves to the VM and ports 80/443 are open.
-(The frontend's Pages custom domain, `app.<DOMAIN>`, is attached in the
-Pages dashboard in step 8 — not as a manual record here.)
+(The frontend's Worker custom domain, `app.<DOMAIN>`, is attached in the
+Cloudflare dashboard in step 7 — not as a manual record here.)
 
-## 7. First deploy
+## 6. First deploy
 
 ```bash
 cd /opt/memora
@@ -209,13 +206,13 @@ boot under emulation-free native arm64 still takes a minute or two;
 watch with `docker compose ... logs -f backend caddy` if anything stalls.
 
 Then smoke-test the public surface (the two checks that need a login are
-skipped until you set test credentials — see step 9):
+skipped until you set test credentials — see step 8):
 
 ```bash
 deploy/smoke.sh https://api.<DOMAIN>/api/v1 https://app.<DOMAIN>
 ```
 
-## 8. Frontend on Cloudflare Workers (static assets)
+## 7. Frontend on Cloudflare Workers (static assets)
 
 The frontend is a Cloudflare Workers static-assets project (not Pages). Build
 it from the same repository with these Worker settings:
@@ -240,7 +237,7 @@ is baked in **at build time** — changing one later means changing the variable
 and redeploying. Add the custom domain `app.<DOMAIN>` under the Worker's
 **Settings > Domains & Routes** in the Cloudflare dashboard.
 
-## 9. First admin, test credits, and the login checks
+## 8. First admin, test credits, and the login checks
 
 Sign up through the UI, then promote yourself (email verification still
 applies — verify via the emailed link first, or set it in SQL):
@@ -273,7 +270,7 @@ TEST_EMAIL=you@example.com TEST_PASSWORD='<your-password>' \
   deploy/smoke.sh https://api.<DOMAIN>/api/v1 https://app.<DOMAIN>
 ```
 
-## 10. Provider safety rails (do not skip)
+## 9. Provider safety rails (do not skip)
 
 - In the **OpenRouter dashboard**, set a **spending limit** and a
   **low-balance alert** for the API key in `deploy/.env.production`. The
@@ -283,7 +280,7 @@ TEST_EMAIL=you@example.com TEST_PASSWORD='<your-password>' \
   (web search) console limits where offered.
 - Rotate any key immediately if it ever lands in git history or a log.
 
-## 11. Uptime monitoring
+## 10. Uptime monitoring
 
 Point a free external monitor (e.g. UptimeRobot's free tier) at
 `https://api.<DOMAIN>/api/v1/health` every 5 minutes. A 200 means
@@ -291,7 +288,7 @@ PostgreSQL **and** Redis both answer; anything else (503 or no response)
 means the API is down even if the VM itself pings. Alert to an email you
 actually read — an unmonitored monitor is decoration.
 
-## 12. Payments (Razorpay)
+## 11. Payments (Razorpay)
 
 Credit purchases are provider-neutral and **off by default**. Keep
 `PAYMENTS_ENABLED=false` until the test-mode rehearsal below passes. The full
@@ -434,7 +431,8 @@ journalctl -u app-reconcile -n 50 --no-pager
 
 The timer runs hourly with a five-minute randomised delay and `Persistent=true`,
 so a missed run after downtime starts at the next boot. Fix the `ExecStart=`
-path if the repository is not at `/opt/memora`. While `PAYMENTS_ENABLED=false`
+path if the repository is not at `/opt/memora`, and change `User=deploy` in
+`app-reconcile.service` if you deploy as `ubuntu` (see the backup timer notes). While `PAYMENTS_ENABLED=false`
 the script exits `0` without calling any provider; orders whose provider order
 id is still the `local-` placeholder are skipped because there is no provider
 id to query.
@@ -481,7 +479,13 @@ sudo systemctl start app-backup.service   # first run by hand; check journalctl 
 ```
 
 If you cloned somewhere other than `/opt/memora`, fix the `ExecStart=`
-path in the service file to match.
+path in the service file to match. The unit file sets `User=deploy`; if you
+deploy as `ubuntu` (or another account), change it to that user before
+enabling the timer, for example:
+
+```bash
+sudo sed -i "s/^User=deploy$/User=ubuntu/" /etc/systemd/system/app-backup.service
+```
 
 **Restore drill (do this once before you trust the backups):**
 
@@ -494,9 +498,10 @@ It restores into a fresh scratch database (`memora_restore_<timestamp>`)
 `alembic current`. Read the head revision, then drop the scratch
 database with the command the script prints.
 
-**Get dumps off the VM.** A dump that only exists on a reclaimed VM is
-no backup. Pick an archive destination you control and copy regularly,
-for example:
+**Get dumps off the VM.** A dump that only exists on the VM — which can be
+suspended when AWS Free plan credits expire or lost with the instance — is
+no backup. Pick an archive destination you control and copy regularly, for
+example:
 
 ```bash
 # scp to your own machine / another server:
@@ -528,10 +533,10 @@ downgrade blindly.
 
 | Symptom | First look |
 | --- | --- |
-| Site times out from your browser but works via SSH | Step 3: **both** the VCN security list and the instance `iptables` rules must allow 80/443. |
+| Site times out from your browser but works via SSH | Step 2: the EC2 security group must allow TCP 80 and TCP 443 (and UDP 443 for HTTP/3). |
 | Certificate never appears in `caddy` logs | DNS for `api.<DOMAIN>` must resolve to this VM (grey cloud) with 80/443 reachable; check `dig +short api.<DOMAIN>`. |
 | Backend exits immediately, naming a config key | The production guards in `core/config.py` — fix the named env value in `deploy/.env.production`, then `docker compose ... up -d backend`. |
 | `migrate` fails on an empty database | `docker compose ... logs migrate`; the baseline is tested on empty DBs, so this usually means wrong `DATABASE_URL`/password drift. |
 | Uploads fail at exactly the size limit | Expected at `MAX_UPLOAD_BYTES` (25 MiB); Caddy's cap sits just above the backend's own allowance. |
 | Chat stream hangs in the browser | Confirm DNS is **grey-cloud** and `flush_interval -1` is in the Caddyfile; a buffering proxy is the usual cause (smoke.sh checks this). |
-| VM disappeared entirely | Reclamation (see the warning at the top). Recreate from this runbook, restore the latest off-VM dump, rotate provider keys. |
+| VM disappeared or account suspended | AWS Free plan credits expired or the instance was terminated/stopped (see the warning at the top). Launch a replacement (or upgrade the plan), restore the latest off-VM dump, and rotate provider keys. |
