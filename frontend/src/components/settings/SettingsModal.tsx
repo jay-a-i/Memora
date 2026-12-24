@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Theme } from '../../utils/preferences';
 import { Modal } from '../ui/Modal';
-import { IconSun, IconUser } from '../ui/Icon';
+import { IconDocument, IconSun, IconUser } from '../ui/Icon';
+import { BillingHistory } from '../billing/BillingHistory';
 import { AccountSettings } from './AccountSettings';
 import { ThemeSettings } from './ThemeSettings';
 
@@ -12,10 +13,11 @@ interface SettingsModalProps {
   onThemeChange: (theme: Theme) => void;
 }
 
-type Section = 'themes' | 'account';
+type Section = 'themes' | 'billing' | 'account';
 
 const SECTIONS: Array<{ id: Section; label: string; icon: typeof IconUser }> = [
   { id: 'themes', label: 'Themes', icon: IconSun },
+  { id: 'billing', label: 'Billing', icon: IconDocument },
   { id: 'account', label: 'Account', icon: IconUser },
 ];
 
@@ -63,11 +65,11 @@ export function SettingsModal({ open, onClose, theme, onThemeChange }: SettingsM
         </nav>
 
         <div className="min-w-0 flex-1 p-5 sm:p-6">
-          {section === 'themes' ? (
+          {section === 'themes' && (
             <ThemeSettings theme={theme} onChange={onThemeChange} />
-          ) : (
-            <AccountSettings />
           )}
+          {section === 'billing' && <BillingHistory />}
+          {section === 'account' && <AccountSettings />}
         </div>
       </div>
     </Modal>

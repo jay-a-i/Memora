@@ -4,6 +4,7 @@ import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
 import {
   OPERATOR_ROLE,
+  PAYMENT_ID_SOURCE_TEXT,
   creditExpiryStatement,
   refundWindowPhrase,
 } from '../legal/facts';
@@ -122,12 +123,13 @@ export function RefundPolicyPage() {
         <ul>
           <li>Your account email address.</li>
           <li>
-            The Razorpay payment ID for the purchase (it usually starts with{' '}
-            <code>pay_</code> and appears in your payment confirmation or receipt).
+            The Payment ID for the purchase ({PAYMENT_ID_SOURCE_TEXT}). It usually starts
+            with <code>pay_</code>.
           </li>
           <li>
             The pack you bought, the purchase date and the amount, and a short description
-            of the issue.
+            of the issue. If you do not have the Payment ID, the date and amount are the
+            fallback for locating the purchase.
           </li>
         </ul>
         <p>

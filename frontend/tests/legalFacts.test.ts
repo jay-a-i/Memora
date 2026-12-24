@@ -90,6 +90,7 @@ describe('legal page source consistency', () => {
     ['policy.SUPPORT_RESPONSE_TIME', policy.SUPPORT_RESPONSE_TIME],
     ['policy.REFUND_TIMELINE', policy.REFUND_TIMELINE],
     ['facts.OPERATOR_ROLE', facts.OPERATOR_ROLE],
+    ['facts.PAYMENT_ID_SOURCE_TEXT', facts.PAYMENT_ID_SOURCE_TEXT],
     ['facts.creditExpiryStatement()', facts.creditExpiryStatement()],
     ['facts.liabilityCapPhrase()', facts.liabilityCapPhrase()],
     ['facts.formatLiabilityFloor()', facts.formatLiabilityFloor()],

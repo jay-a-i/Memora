@@ -17,6 +17,10 @@ import {
 /** Wording shared by every page that names the operator. */
 export const OPERATOR_ROLE = 'a solo individual';
 
+/** Where users can find the Razorpay Payment ID to quote to support. */
+export const PAYMENT_ID_SOURCE_TEXT =
+  'shown in your billing history in the app, or in your Razorpay payment confirmation if you received one';
+
 /* Fixed facts mirrored from backend/deployment code (see docs/legal-audit.md). */
 export const EMAIL_VERIFICATION_TOKEN_TTL_HOURS = 24;
 export const PASSWORD_RESET_TOKEN_TTL_HOURS = 1;

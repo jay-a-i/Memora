@@ -7,6 +7,7 @@ import { useAuth, type AuthContextValue } from '../src/auth/AuthContext';
 import { resolveOperatorConfig } from '../src/config';
 import {
   OPERATOR_ROLE,
+  PAYMENT_ID_SOURCE_TEXT,
   creditExpiryStatement,
   liabilityCapPhrase,
   processorList,
@@ -346,6 +347,37 @@ describe('legal page consistency', () => {
     expect(termsText).toContain(liabilityCapPhrase());
     expect(termsText).toContain(SUPPORT_RESPONSE_TIME);
     cleanup();
+  });
+
+  it('tells users where to find the Payment ID on the Refund and Contact pages', async () => {
+    mockAuth();
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/refund-policy']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Cancellation and Refund Policy',
+    });
+    const refundText = normalizedBodyText();
+    expect(refundText).toContain(PAYMENT_ID_SOURCE_TEXT);
+    expect(refundText).toContain('billing history');
+    expect(refundText).toContain('pay_');
+    expect(refundText).toMatch(/date and amount are the fallback/i);
+    unmount();
+
+    render(
+      <MemoryRouter initialEntries={['/contact']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Contact' });
+    const contactText = normalizedBodyText();
+    expect(contactText).toContain(PAYMENT_ID_SOURCE_TEXT);
+    expect(contactText).toContain('billing history');
+    expect(contactText).toContain('pay_');
   });
 });
 
