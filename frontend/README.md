@@ -111,6 +111,20 @@ reloads work on Cloudflare Workers static assets.
 The texts are templates grounded in what the code does, not legal advice. Every
 policy choice the operator must make is a `// DECISION FOR OWNER` constant in
 `src/legal/policy.ts` (see the file for the full list and defaults).
+Operational facts shared by several pages (operator role wording, token purge and
+orphan-upload timing, log rotation, backup retention, third-party processor list
+and the statement helpers built from the constants) live in
+`src/legal/facts.ts`. Privacy and Terms open with a plain-language "In short"
+summary box generated from those same helpers, so the summary cannot drift from
+the policy body. `tests/legalFacts.test.ts` fails if a legal page or `/pricing`
+hard-codes a number or shared phrase that exists in `policy.ts` or `facts.ts`.
+
+`docs/legal-audit.md` audits the Privacy Policy and Cancellation and Refund
+Policy claim by claim against the code, lists wording that was softened or
+removed, and ends with a "Needs the owner" checklist for statements that are
+policy choices or cannot be verified from the repository (third-party provider
+terms, hosting regions, backups, refund operations and so on). Refresh the
+audit whenever a policy text or the underlying code changes.
 
 ### Preview the pages
 
@@ -141,14 +155,17 @@ changes or before launch.
 2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. Confirm
    the refund window, expiry rule, response time, refund timeline and liability
    cap/floor are what you intend to offer.
-3. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
+3. Work through the "Needs the owner" list at the end of `docs/legal-audit.md`
+   (legal review, provider terms and processing locations, refund process,
+   backup practice, privacy request workflow and similar items).
+4. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
    Contact page against the real product, hosting and payment setup; update any
    statement that no longer matches what the service does.
-4. Have the texts reviewed by a qualified person (for example a lawyer) if
+5. Have the texts reviewed by a qualified person (for example a lawyer) if
    possible. They are templates, not legal advice.
-5. Deploy the frontend build with the values set and confirm the build output
+6. Deploy the frontend build with the values set and confirm the build output
    no longer warns about missing operator variables.
-6. Open every page logged out in a private/incognito window: `/terms`,
+7. Open every page logged out in a private/incognito window: `/terms`,
    `/privacy`, `/refund-policy`, `/contact` and `/pricing`, plus the footer
    links on login and signup. Check that no placeholders remain, the contact
    email is a working `mailto:` link, the last-updated date is visible and

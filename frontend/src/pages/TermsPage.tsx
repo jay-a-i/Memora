@@ -1,14 +1,19 @@
 import { Link } from 'react-router-dom';
-import { LegalLayout, LegalSection, type LegalTocItem } from '../components/legal/LegalLayout';
+import {
+  LegalLayout,
+  LegalSection,
+  LegalSummary,
+  type LegalTocItem,
+} from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
 import {
-  CREDIT_EXPIRY_DAYS,
-  LIABILITY_CAP_MONTHS,
-  LIABILITY_FLOOR_INR,
-  MINIMUM_AGE,
-  UNUSED_CREDIT_REFUND_WINDOW_DAYS,
-} from '../legal/policy';
+  OPERATOR_ROLE,
+  creditExpiryStatement,
+  liabilityCapPhrase,
+  refundWindowPhrase,
+} from '../legal/facts';
+import { MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 const TOC: readonly LegalTocItem[] = [
   { id: 'the-service', label: 'The service' },
@@ -29,7 +34,6 @@ const TOC: readonly LegalTocItem[] = [
 
 export function TermsPage() {
   const product = operator.productName;
-  const liabilityFloor = `INR ${LIABILITY_FLOOR_INR.toLocaleString('en-IN')}`;
 
   return (
     <LegalLayout
@@ -37,10 +41,30 @@ export function TermsPage() {
       metaDescription={`The terms for using ${product}, including accounts, credits and acceptable use.`}
       toc={TOC}
     >
+      <LegalSummary>
+        <p>
+          {product} is an AI assistant operated by {operator.name}, {OPERATOR_ROLE}. You must
+          be at least {MINIMUM_AGE} years old to use it.
+        </p>
+        <p>
+          Credits are usage units, not money or stored value. {creditExpiryStatement()} Unused
+          credits from a purchase may be refunded on request within {refundWindowPhrase()} of
+          purchase as set out in the{' '}
+          <Link to="/refund-policy">Cancellation and Refund Policy</Link>.
+        </p>
+        <p>
+          AI answers can be wrong or incomplete, so check important facts and sources. The
+          service is provided &ldquo;as is&rdquo; without any uptime or data-recovery
+          guarantee. To the extent permitted by law, the operator&apos;s total liability is
+          limited to {liabilityCapPhrase()}. Questions can be sent to the operator, who aims
+          to respond {SUPPORT_RESPONSE_TIME}.
+        </p>
+      </LegalSummary>
+
       <LegalSection id="the-service" title="The service">
         <p>
-          These Terms of Service are an agreement between you and {operator.name}, a solo
-          individual (the operator), for the use of {product}.
+          These Terms of Service are an agreement between you and {operator.name},{' '}
+          {OPERATOR_ROLE} (the operator), for the use of {product}.
         </p>
         <p>
           {product} is an AI assistant that answers questions from documents you upload
@@ -110,14 +134,10 @@ export function TermsPage() {
             credits. Changes will be posted on the Pricing page or notified in the service
             before they apply to new purchases or new usage.
           </li>
-          <li>
-            {CREDIT_EXPIRY_DAYS === null
-              ? 'Credits do not expire while your account remains open.'
-              : `Credits expire ${CREDIT_EXPIRY_DAYS} days after they are added to your balance, unless stated otherwise when they are granted.`}
-          </li>
+          <li>{creditExpiryStatement()}</li>
           <li>
             Unused credits from a purchase may be refunded on request within{' '}
-            {UNUSED_CREDIT_REFUND_WINDOW_DAYS} days of purchase as set out in the{' '}
+            {refundWindowPhrase()} of purchase as set out in the{' '}
             <Link to="/refund-policy">Cancellation and Refund Policy</Link>. Used credits
             are not refundable, except that credits lost to a technical fault of the
             service can be restored after the operator reviews the usage record.
@@ -136,6 +156,10 @@ export function TermsPage() {
           <li>
             Upload someone else&apos;s confidential or personal data without the right or
             permission to do so.
+          </li>
+          <li>
+            Upload or send content you are not comfortable sending to third-party AI
+            providers, including the model vendors described in the Privacy Policy.
           </li>
           <li>
             Abuse the API or service: scrape or automate excessive requests, overload the
@@ -164,8 +188,10 @@ export function TermsPage() {
           host, store, copy, process, transmit and display that content only to operate,
           secure and support the service, as described in the{' '}
           <Link to="/privacy">Privacy Policy</Link>. This includes sending content to the
-          service providers that help run the service, such as the model provider,
-          embedding provider, web search provider and cloud host.
+          service providers that help run the service, such as OpenRouter and the model
+          vendors it routes to, Cohere, Tavily when web search is used, the email
+          provider, Razorpay when payments are enabled, Cloudflare (Workers static assets
+          and DNS) and Amazon Web Services (AWS).
         </p>
         <p>
           You confirm that you have the rights and permissions needed to upload and
@@ -200,12 +226,14 @@ export function TermsPage() {
       <LegalSection id="third-party-services" title="Third-party services">
         <p>
           The service relies on third-party providers, including OpenRouter and the
-          underlying model vendors, Cohere for embeddings, Tavily for web search when
-          configured, the email provider, Razorpay for payments when enabled, Cloudflare
-          for hosting the frontend and DNS, and the cloud server provider. Their services
-          may change, be unavailable or have their own terms and privacy policies. The
-          operator does not control third-party websites returned by web search, and
-          links shown as sources are not endorsements.
+          underlying model vendors (whose own terms may allow them to log or use prompts,
+          particularly on free or promotional tiers), Cohere for embeddings, Tavily for
+          web search when configured, the email provider, Razorpay for payments when
+          enabled, Cloudflare (Workers static assets and DNS) for the frontend and DNS, and
+          Amazon Web Services (AWS) for cloud hosting. Their services may change, be
+          unavailable or have their own terms and privacy policies. The operator does not
+          control third-party websites returned by web search, and links shown as sources
+          are not endorsements.
         </p>
       </LegalSection>
 
@@ -215,8 +243,9 @@ export function TermsPage() {
           level of availability or uptime and does not offer a service-level agreement.
           The service may be interrupted, changed or unavailable for maintenance, updates,
           provider outages, security incidents or capacity limits. The operator may add,
-          change or remove features. Keep your own copies of documents that are important
-          to you; the service is not a backup or archival service.
+          change or remove features. The operator does not promise that deleted or lost
+          data can be recovered. Keep your own copies of documents that are important to
+          you; the service is not a backup or archival service.
         </p>
       </LegalSection>
 
@@ -255,9 +284,7 @@ export function TermsPage() {
         </p>
         <p>
           To the maximum extent permitted by law, the operator&apos;s total liability for
-          all claims relating to the service is limited to the greater of (a) the total
-          amount you paid the operator for credits in the {LIABILITY_CAP_MONTHS} months
-          before the event giving rise to the claim, or (b) {liabilityFloor}.
+          all claims relating to the service is limited to {liabilityCapPhrase()}.
         </p>
         <p>
           Nothing in these Terms excludes or limits liability that cannot be excluded or
@@ -270,17 +297,17 @@ export function TermsPage() {
         <p>
           The operator may update these Terms when the service or the law changes. The
           current version is posted here with its &quot;Last updated&quot; date. If a
-          change is material, the operator will make reasonable efforts to give notice in
-          the service or by email before it takes effect. Continued use after an update
-          means you accept the updated Terms. If you do not agree, stop using the service
-          and delete your account.
+          change is material, the operator may give notice in the service or by email
+          where practical before it takes effect. Continued use after an update means you
+          accept the updated Terms. If you do not agree, stop using the service and delete
+          your account.
         </p>
       </LegalSection>
 
       <LegalSection id="governing-law" title="Governing law">
         <p>
-          These Terms are governed by the laws of India. Courts at {operator.jurisdictionCity} have
-          exclusive jurisdiction over disputes arising from these Terms or the service,
+          These Terms are governed by the laws of India. Courts at {operator.jurisdictionCity}{' '}
+          have exclusive jurisdiction over disputes arising from these Terms or the service,
           subject to any mandatory rights you have under applicable law.
         </p>
       </LegalSection>
@@ -288,7 +315,8 @@ export function TermsPage() {
       <LegalSection id="contact" title="Contact">
         <p>
           Questions about these Terms can be sent to <SupportEmail /> or through the{' '}
-          <Link to="/contact">Contact page</Link>. The operator is {operator.name}.
+          <Link to="/contact">Contact page</Link>. The operator is {operator.name},{' '}
+          {OPERATOR_ROLE}. The operator aims to respond {SUPPORT_RESPONSE_TIME}.
         </p>
       </LegalSection>
     </LegalLayout>

@@ -5,6 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { useAuth, type AuthContextValue } from '../src/auth/AuthContext';
 import { resolveOperatorConfig } from '../src/config';
+import {
+  OPERATOR_ROLE,
+  creditExpiryStatement,
+  liabilityCapPhrase,
+  processorList,
+  refundWindowPhrase,
+} from '../src/legal/facts';
+import { MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../src/legal/policy';
 import { ForgotPasswordPage } from '../src/pages/ForgotPasswordPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { ResetPasswordPage } from '../src/pages/ResetPasswordPage';
@@ -92,7 +100,7 @@ describe('public legal routes', () => {
       );
 
       expect(
-        await screen.findByRole('heading', { level: 1, name: heading }),
+        await screen.findByRole('heading', { level: 1, name: heading }, { timeout: 3000 }),
       ).toBeTruthy();
       await waitFor(() => expect(document.title).toBe(title));
       expect(
@@ -195,10 +203,149 @@ describe('privacy hosting facts', () => {
     );
 
     await screen.findByRole('heading', { level: 1, name: 'Privacy Policy' });
-    expect(screen.getByText(/Amazon Web Services \(AWS\)/)).toBeTruthy();
-    expect(screen.getByText(/Workers static assets and\s+DNS/)).toBeTruthy();
+    expect(screen.getAllByText(/Amazon Web Services \(AWS\)/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Cloudflare \(Workers static assets and\s+DNS\)/)).toBeTruthy();
     expect(screen.queryByText(/Data is stored on servers in/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/Oracle|Cloudflare Pages/);
+  });
+});
+
+function normalizedBodyText(): string {
+  return (document.body.textContent ?? '').replace(/\s+/g, ' ');
+}
+
+describe('plain-language legal summaries', () => {
+  it('shows a Privacy Policy summary built from shared facts at the top of the page', async () => {
+    mockAuth();
+
+    render(
+      <MemoryRouter initialEntries={['/privacy']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { level: 1, name: 'Privacy Policy' }, { timeout: 3000 });
+    const summary = screen.getByRole('complementary', { name: 'In short' });
+    const text = (summary.textContent ?? '').replace(/\s+/g, ' ');
+
+    expect(text).toContain(processorList());
+    expect(text).toContain(String(MINIMUM_AGE));
+    expect(text).toContain(SUPPORT_RESPONSE_TIME);
+    expect(text).toMatch(/delete your account/i);
+    expect(text).toMatch(/may remain/i);
+    expect(text).toMatch(/processed outside India/);
+
+    const overview = document.getElementById('overview');
+    expect(overview).not.toBeNull();
+    expect(
+      summary.compareDocumentPosition(overview as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('shows a Terms summary built from the same credit, age and liability facts', async () => {
+    mockAuth();
+
+    render(
+      <MemoryRouter initialEntries={['/terms']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { level: 1, name: 'Terms of Service' }, { timeout: 3000 });
+    const summary = screen.getByRole('complementary', { name: 'In short' });
+    const text = (summary.textContent ?? '').replace(/\s+/g, ' ');
+
+    expect(text).toContain(String(MINIMUM_AGE));
+    expect(text).toContain(creditExpiryStatement());
+    expect(text).toContain(refundWindowPhrase());
+    expect(text).toContain(liabilityCapPhrase());
+    expect(text).toContain(SUPPORT_RESPONSE_TIME);
+    expect(text).toMatch(/not money or stored value/i);
+    expect(text).toMatch(/AI answers can be wrong/i);
+    expect(text).toMatch(/without any uptime or data-recovery guarantee/i);
+
+    const firstSection = document.getElementById('the-service');
+    expect(firstSection).not.toBeNull();
+    expect(
+      summary.compareDocumentPosition(firstSection as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
+describe('privacy AI provider and cross-border disclosures', () => {
+  it('hedges model vendor retention and training terms and states data may leave India', async () => {
+    mockAuth();
+
+    render(
+      <MemoryRouter initialEntries={['/privacy']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { level: 1, name: 'Privacy Policy' });
+    const text = normalizedBodyText();
+
+    expect(text).toMatch(
+      /OpenRouter and the underlying model vendors are independent third parties\./,
+    );
+    expect(text).toMatch(/set their own retention, logging and model-training terms/);
+    expect(text).toMatch(/operator does not control those practices/);
+    expect(text).toMatch(/particularly free or promotional model tiers, may log or use prompts/);
+    expect(text).toMatch(
+      /Do not upload or send content you are not comfortable sending to third-party AI providers\./,
+    );
+    expect(text).toMatch(/Data may be processed outside India\./);
+    expect(text).not.toMatch(/Digital Personal Data Protection Act/);
+    expect(text).not.toMatch(/deleted hourly/);
+    expect(text).not.toMatch(/Oracle|Cloudflare Pages/);
+  });
+});
+
+describe('legal page consistency', () => {
+  it('uses the shared operator wording and policy facts across the legal pages', async () => {
+    mockAuth();
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/refund-policy']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Cancellation and Refund Policy',
+    });
+    const refundText = normalizedBodyText();
+    expect(refundText).toContain(OPERATOR_ROLE);
+    expect(refundText).toContain(refundWindowPhrase());
+    expect(refundText).toContain(creditExpiryStatement());
+    expect(refundText).toContain(SUPPORT_RESPONSE_TIME);
+    unmount();
+
+    render(
+      <MemoryRouter initialEntries={['/contact']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Contact' });
+    const contactText = normalizedBodyText();
+    expect(contactText).toContain(OPERATOR_ROLE);
+    expect(contactText).toContain(SUPPORT_RESPONSE_TIME);
+    cleanup();
+
+    render(
+      <MemoryRouter initialEntries={['/terms']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Terms of Service' });
+    const termsText = normalizedBodyText();
+    expect(termsText).toContain(OPERATOR_ROLE);
+    expect(termsText).toContain(String(MINIMUM_AGE));
+    expect(termsText).toContain(refundWindowPhrase());
+    expect(termsText).toContain(creditExpiryStatement());
+    expect(termsText).toContain(liabilityCapPhrase());
+    expect(termsText).toContain(SUPPORT_RESPONSE_TIME);
+    cleanup();
   });
 });
 

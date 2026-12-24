@@ -3,11 +3,11 @@ import { LegalLayout, LegalSection, type LegalTocItem } from '../components/lega
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
 import {
-  CREDIT_EXPIRY_DAYS,
-  REFUND_TIMELINE,
-  SUPPORT_RESPONSE_TIME,
-  UNUSED_CREDIT_REFUND_WINDOW_DAYS,
-} from '../legal/policy';
+  OPERATOR_ROLE,
+  creditExpiryStatement,
+  refundWindowPhrase,
+} from '../legal/facts';
+import { REFUND_TIMELINE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 const TOC: readonly LegalTocItem[] = [
   { id: 'overview', label: 'Overview' },
@@ -37,7 +37,7 @@ export function RefundPolicyPage() {
         </p>
         <p>
           This policy forms part of the <Link to="/terms">Terms of Service</Link> for{' '}
-          {product}, operated by {operator.name} (the operator).
+          {product}, operated by {operator.name}, {OPERATOR_ROLE} (the operator).
         </p>
       </LegalSection>
 
@@ -90,7 +90,7 @@ export function RefundPolicyPage() {
         <ul>
           <li>
             Unused credits from a purchase can be refunded on request if the request is
-            made within {UNUSED_CREDIT_REFUND_WINDOW_DAYS} days of that purchase.
+            made within {refundWindowPhrase()} of that purchase.
           </li>
           <li>
             Credits that have already been used are not refundable. Credits granted free
@@ -101,11 +101,7 @@ export function RefundPolicyPage() {
             removed from your balance and the amount is sent back to the original payment
             method.
           </li>
-          <li>
-            {CREDIT_EXPIRY_DAYS === null
-              ? 'Credits do not expire while your account remains open.'
-              : `Credits expire ${CREDIT_EXPIRY_DAYS} days after they are added to your balance, unless stated otherwise when they are granted.`}
-          </li>
+          <li>{creditExpiryStatement()}</li>
         </ul>
       </LegalSection>
 
@@ -162,8 +158,8 @@ export function RefundPolicyPage() {
             automatically.
           </li>
           <li>
-            If you have unused credits from a purchase within the refund window, ask for
-            the refund before deleting your account. Account deletion removes the
+            If you have unused credits from a purchase made within {refundWindowPhrase()},
+            ask for the refund before deleting your account. Account deletion removes the
             associated payment order records from the live database, so it may not be
             possible to process a refund request afterwards.
           </li>

@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { LegalLayout, LegalSection } from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
+import { OPERATOR_ROLE } from '../legal/facts';
 import { SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 function OperatorValue({ value }: { value: string }) {
@@ -24,7 +25,7 @@ export function ContactPage() {
       metaDescription={`How to reach the operator of ${product} for support, privacy or billing questions.`}
     >
       <p>
-        {product} is operated by {operator.name}, a solo individual. Use the details below
+        {product} is operated by {operator.name}, {OPERATOR_ROLE}. Use the details below
         for support, privacy requests, billing questions or legal notices.
       </p>
 

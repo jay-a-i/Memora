@@ -137,3 +137,29 @@ export function LegalSection({ id, title, children }: LegalSectionProps) {
     </section>
   );
 }
+
+interface LegalSummaryProps {
+  children: ReactNode;
+}
+
+/**
+ * Plain-language summary box shown at the top of a legal page. Its text is
+ * built from the same shared constants as the full policy sections so the
+ * summary cannot drift from the terms below it.
+ */
+export function LegalSummary({ children }: LegalSummaryProps) {
+  return (
+    <aside
+      aria-labelledby="legal-summary-heading"
+      className="rounded-xl border border-line bg-surface-raised px-4 py-3.5 text-xs leading-relaxed text-ink-soft"
+    >
+      <h2
+        id="legal-summary-heading"
+        className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+      >
+        In short
+      </h2>
+      <div className="mt-2 space-y-2">{children}</div>
+    </aside>
+  );
+}

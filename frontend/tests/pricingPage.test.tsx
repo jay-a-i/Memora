@@ -3,6 +3,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { getPacks } from '../src/api/billing';
+import { creditExpiryStatement, refundWindowPhrase } from '../src/legal/facts';
+import { REFUND_TIMELINE } from '../src/legal/policy';
 import { PricingPage } from '../src/pages/PricingPage';
 
 vi.mock('../src/api/billing', () => ({
@@ -43,6 +45,11 @@ describe('PricingPage', () => {
     expect(screen.getByText('₹0.83 / credit')).toBeTruthy();
     const refundLink = screen.getByRole('link', { name: 'refund policy' });
     expect(refundLink.getAttribute('href')).toBe('/refund-policy');
+    expect(screen.getByText('Before you buy')).toBeTruthy();
+    const text = (document.body.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain(`within ${refundWindowPhrase()} of purchase`);
+    expect(text).toContain(creditExpiryStatement());
+    expect(text).toContain(`are ${REFUND_TIMELINE}`);
   });
 
   it('explains that purchases are unavailable when payments are disabled', async () => {
