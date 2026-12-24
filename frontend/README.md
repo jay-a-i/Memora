@@ -81,8 +81,8 @@ convenience. Copy `.env.example` to `.env` for local development.
 
 The operator values are also read at build time and baked into the bundle.
 Real operator details are never committed to the repository: set them in your
-local `.env` for testing and in the deployment build environment (for example
-Cloudflare Pages project variables) for production. When a required operator
+local `.env` for testing and in the deployment build environment (Cloudflare
+Workers build variables) for production. When a required operator
 value is missing, the public pages show a clearly marked placeholder such as
 `[SET VITE_OPERATOR_NAME]` (never `undefined`) and `npm run build` prints a
 warning naming the missing variables, but the build still succeeds.
@@ -100,8 +100,9 @@ They share `LegalLayout` (title, last-updated date, table of contents on the
 long pages, link back to the app) and `SiteFooter` (Terms, Privacy, Refund
 policy, Contact, Pricing). The footer is also shown on the login, signup,
 email-verification, forgot-password and reset-password pages. The routes are
-lazy-loaded from `src/App.tsx`; `public/_redirects` (`/* /index.html 200`)
-provides the SPA fallback on Cloudflare Pages so direct links and reloads work.
+lazy-loaded from `src/App.tsx`; `wrangler.jsonc` sets
+`assets.not_found_handling` to `single-page-application` so direct links and
+reloads work on Cloudflare Workers static assets.
 
 The texts are templates grounded in what the code does, not legal advice. Every
 policy choice the operator must make is a `// DECISION FOR OWNER` constant in
@@ -163,25 +164,27 @@ notice offers the existing resend action instead of redirecting, so a missing
 mail cannot create a navigation loop. `ApiError` keeps that code alongside the
 human-readable message.
 
-## Production deployment (Cloudflare Pages)
+## Production deployment (Cloudflare Workers)
 
-The static build is served by Cloudflare Pages at `https://app.<DOMAIN>`
-while the API runs on the VM at `https://api.<DOMAIN>` (same registrable
-domain, so the session cookie is same-site). Pages project settings:
+The static build is served by a Cloudflare Workers static-assets project at
+`https://app.<DOMAIN>` while the API runs on the VM at `https://api.<DOMAIN>`
+(same registrable domain, so the session cookie is same-site). `wrangler.jsonc`
+configures the Worker (`name` `memora`, `assets.directory` `./dist`,
+`assets.not_found_handling` `single-page-application`). Worker build settings:
 
 | Setting | Value |
 | --- | --- |
 | Root directory | `frontend` |
 | Build command | `npm ci && npm run build` |
+| Deploy command | `npx wrangler deploy` |
 | Build output directory | `dist` |
-| Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Pages project defaults otherwise) |
-| `VITE_API_BASE_URL` | `https://api.<DOMAIN>/api/v1` |
+| Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Worker build defaults otherwise) |
 
 `VITE_API_BASE_URL` is read **at build time** and baked into the bundle:
 changing the API domain means changing the variable and rebuilding, not
-just editing a served config file. `public/_redirects` provides the SPA
-fallback (`/* /index.html 200`) and `public/_headers` sets
-`X-Content-Type-Options: nosniff`, `Referrer-Policy:
+just editing a served config file. SPA deep links are handled by
+`wrangler.jsonc` (`assets.not_found_handling: "single-page-application"`), and
+`public/_headers` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
 response. No Content-Security-Policy is set yet: adding one safely
 requires testing the built app in a browser, with `connect-src` naming
@@ -190,6 +193,9 @@ a future CSP must also allow `https://checkout.razorpay.com` for `script-src`
 and `frame-src` and `https://api.razorpay.com` for `connect-src` (Razorpay
 Checkout is loaded lazily from that origin only when the Buy credits dialog
 opens).
+
+The Worker's custom domain `app.<DOMAIN>` is added under the Worker's
+**Settings > Domains & Routes** in the Cloudflare dashboard.
 
 Backend settings that make the two-subdomain shape work (all in
 `deploy/.env.production`): `FRONTEND_URL=https://app.<DOMAIN>`,

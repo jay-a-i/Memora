@@ -215,24 +215,30 @@ skipped until you set test credentials — see step 9):
 deploy/smoke.sh https://api.<DOMAIN>/api/v1 https://app.<DOMAIN>
 ```
 
-## 8. Frontend on Cloudflare Pages
+## 8. Frontend on Cloudflare Workers (static assets)
 
-Create a Pages project from the same repository with:
+The frontend is a Cloudflare Workers static-assets project (not Pages). Build
+it from the same repository with these Worker settings:
 
 | Setting | Value |
 | --- | --- |
 | Root directory | `frontend` |
 | Build command | `npm ci && npm run build` |
+| Deploy command | `npx wrangler deploy` |
 | Build output directory | `dist` |
 | Node.js version | `22` (`frontend/.nvmrc` pins it; also set `NODE_VERSION=22` if needed) |
-| `VITE_API_BASE_URL` | `https://api.<DOMAIN>/api/v1` |
 
-`VITE_API_BASE_URL` is baked in **at build time** — changing the API
-domain later means changing this variable and rebuilding. Attach the
-custom domain `app.<DOMAIN>` to the Pages project. The SPA fallback
-(`public/_redirects`) and security headers (`public/_headers`) ship with
-the build; see `frontend/README.md` for the full list, including why
-there is intentionally no CSP yet.
+`wrangler.jsonc` defines the Worker (`name` `memora`, `assets.directory`
+`./dist`, `assets.not_found_handling` `single-page-application`), which serves
+the SPA fallback for deep links. `public/_headers` ships security headers with
+the build; see `frontend/README.md` for all build-time variables the owner must
+set in Cloudflare under **Settings > Variables and Secrets > Build variables**
+and for why there is intentionally no CSP yet.
+
+Every Vite variable (for example `VITE_API_BASE_URL=https://api.<DOMAIN>/api/v1`)
+is baked in **at build time** — changing one later means changing the variable
+and redeploying. Add the custom domain `app.<DOMAIN>` under the Worker's
+**Settings > Domains & Routes** in the Cloudflare dashboard.
 
 ## 9. First admin, test credits, and the login checks
 
