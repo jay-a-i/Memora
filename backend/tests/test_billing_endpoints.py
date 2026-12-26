@@ -35,6 +35,7 @@ def _entry(
     kind: str = "usage",
     amount: int = -2_500,
     balance_after: int = 7_500,
+    ref: str | None = None,
     meta: dict | None = None,
 ) -> CreditLedger:
     return CreditLedger(
@@ -43,7 +44,7 @@ def _entry(
         kind=kind,
         amount=amount,
         balance_after=balance_after,
-        ref=f"ref-{entry_id}",
+        ref=ref if ref is not None else f"ref-{entry_id}",
         meta_=meta or {},
         created_at=datetime.now(UTC),
     )
@@ -166,6 +167,96 @@ async def test_an_adjustment_summary_uses_the_reason_but_not_internal_fields():
     summary = page.entries[0].summary
     assert summary == "goodwill"
     assert "3c1c1d8e" not in summary
+
+
+def test_ledger_json_exposes_payment_reference_only_for_purchases_and_reversals():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.v1.dependencies import enforce_billing_rate_limit
+    from db import get_db
+
+    user = make_user()
+    entries = [
+        _entry(
+            entry_id=11,
+            kind="purchase",
+            amount=10_000,
+            balance_after=10_000,
+            ref="pay_test_purchase",
+            meta={"reason": "Starter purchase", "order_id": "internal-order-id"},
+        ),
+        _entry(
+            entry_id=10,
+            kind="reversal",
+            amount=-10_000,
+            balance_after=0,
+            ref="rfnd_test_refund",
+            meta={"reason": "Refund adjustment", "order_id": "internal-order-id"},
+        ),
+        _entry(
+            entry_id=9,
+            kind="usage",
+            ref="run:secret-usage-ref",
+            meta={"usage": {"llm": []}},
+        ),
+        _entry(
+            entry_id=8,
+            kind="grant",
+            amount=1_000,
+            balance_after=1_000,
+            ref="grant:secret-grant-ref",
+            meta={"reason": "Welcome"},
+        ),
+        _entry(
+            entry_id=7,
+            kind="refund",
+            amount=100,
+            balance_after=100,
+            ref="refund:secret-refund-ref",
+        ),
+        _entry(
+            entry_id=6,
+            kind="adjustment",
+            amount=50,
+            balance_after=150,
+            ref="adjustment:secret-adjustment-ref",
+            meta={"reason": "goodwill"},
+        ),
+    ]
+
+    db = BillingDB(entries=entries)
+    app = FastAPI()
+    app.include_router(billing_endpoints.router, prefix="/billing")
+    app.dependency_overrides[enforce_billing_rate_limit] = lambda: user
+
+    async def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    client = TestClient(app)
+
+    response = client.get("/billing/ledger")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["next_before_id"] is None
+    by_id = {entry["id"]: entry for entry in body["entries"]}
+
+    assert by_id[11]["reference"] == "pay_test_purchase"
+    assert by_id[10]["reference"] == "rfnd_test_refund"
+
+    for entry_id in (9, 8, 7, 6):
+        assert "reference" not in by_id[entry_id]
+        assert by_id[entry_id].get("reference") is None
+
+    for entry in body["entries"]:
+        assert "meta" not in entry
+    assert "internal-order-id" not in response.text
+    assert "secret-usage-ref" not in response.text
+    assert "secret-grant-ref" not in response.text
+    assert "secret-refund-ref" not in response.text
+    assert "secret-adjustment-ref" not in response.text
 
 
 async def test_the_billing_rate_limit_is_per_user(monkeypatch):

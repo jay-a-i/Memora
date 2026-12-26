@@ -29,6 +29,8 @@ _LEDGER_DEFAULT_LIMIT = 50
 _LEDGER_MAX_LIMIT = 100
 _SUMMARY_MAX_CHARS = 200
 _REVERSAL_SUMMARIES = frozenset({"Refund adjustment", "Chargeback adjustment"})
+# Only rows tied to a provider payment or refund expose their reference id.
+_REFERENCE_KINDS = frozenset({"purchase", "reversal"})
 
 
 def _usage_summary(usage: Any) -> str | None:
@@ -97,16 +99,21 @@ def _ledger_summary(entry: CreditLedger) -> str:
 
 
 def _ledger_entry(entry: CreditLedger) -> LedgerEntryResponse:
-    return LedgerEntryResponse(
-        id=int(entry.id),
-        kind=entry.kind,
-        amount_units=int(entry.amount),
-        amount_credits=credits_as_text(int(entry.amount)),
-        balance_after_units=int(entry.balance_after),
-        balance_after_credits=credits_as_text(int(entry.balance_after)),
-        summary=_ledger_summary(entry),
-        created_at=entry.created_at,
-    )
+    fields: dict[str, Any] = {
+        "id": int(entry.id),
+        "kind": entry.kind,
+        "amount_units": int(entry.amount),
+        "amount_credits": credits_as_text(int(entry.amount)),
+        "balance_after_units": int(entry.balance_after),
+        "balance_after_credits": credits_as_text(int(entry.balance_after)),
+        "summary": _ledger_summary(entry),
+        "created_at": entry.created_at,
+    }
+    if entry.kind in _REFERENCE_KINDS:
+        fields["reference"] = entry.ref
+    # Leaving ``reference`` unset on other kinds lets the response exclude it
+    # from their JSON while keeping ``meta`` out of the schema entirely.
+    return LedgerEntryResponse(**fields)
 
 
 @router.get(
@@ -128,6 +135,7 @@ async def get_billing_balance(
 @router.get(
     "/ledger",
     response_model=LedgerResponse,
+    response_model_exclude_unset=True,
     summary="Credit ledger, newest first",
 )
 async def get_billing_ledger(

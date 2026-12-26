@@ -1,7 +1,26 @@
 import { Link } from 'react-router-dom';
-import { LegalLayout, LegalSection, type LegalTocItem } from '../components/legal/LegalLayout';
+import {
+  LegalLayout,
+  LegalSection,
+  LegalSummary,
+  type LegalTocItem,
+} from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
+import {
+  BACKUP_RETENTION_DAYS,
+  EMAIL_VERIFICATION_TOKEN_TTL_HOURS,
+  LOG_MAX_FILES,
+  LOG_MAX_FILE_MB,
+  OPERATOR_ROLE,
+  PASSWORD_RESET_TOKEN_TTL_HOURS,
+  SESSION_ABSOLUTE_MAX_DAYS,
+  SESSION_INACTIVITY_DAYS,
+  accountDeletionSummary,
+  authTokenPurgeStatement,
+  processorList,
+  uploadOrphanCleanupStatement,
+} from '../legal/facts';
 import { MINIMUM_AGE, SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 const TOC: readonly LegalTocItem[] = [
@@ -27,12 +46,30 @@ export function PrivacyPage() {
       metaDescription={`How ${product} handles your account data, documents, conversations and payments.`}
       toc={TOC}
     >
+      <LegalSummary>
+        <p>
+          {product} collects the account, document, conversation, credit, payment and
+          technical data needed to run the service. It shares data with the providers that
+          help deliver it: {processorList()}.
+        </p>
+        <p>
+          You can delete your account in Settings under Account. {accountDeletionSummary()}{' '}
+          Some records may remain afterwards as described under &ldquo;What account deletion
+          does not remove&rdquo; below.
+        </p>
+        <p>
+          Data may be processed outside India. The service is for people aged {MINIMUM_AGE} or
+          over. Questions or requests can be sent to the operator, who aims to respond{' '}
+          {SUPPORT_RESPONSE_TIME}.
+        </p>
+      </LegalSummary>
+
       <LegalSection id="overview" title="Overview">
         <p>
-          {product} is operated by {operator.name}, a solo individual (the operator).
-          This policy explains what personal data the service collects, why it is
-          collected, who receives it, how long it is kept and the choices available to
-          you.
+          {product} is operated by {operator.name}, {OPERATOR_ROLE} (the operator). This
+          policy explains what personal data the service collects, why it is collected, who
+          receives it, where it may be processed, how long it is kept and the choices available
+          to you.
         </p>
         <p>
           The service is an AI assistant that answers questions from documents you upload
@@ -47,19 +84,22 @@ export function PrivacyPage() {
       <LegalSection id="data-we-collect" title="Data collected">
         <h3>Account and session data</h3>
         <ul>
-          <li>Username, email address and password.</li>
+          <li>
+            Account record: username, email address, email verification status and timestamps,
+            and account timestamps. Role information (user or admin) is also stored.
+          </li>
           <li>
             Passwords are stored only as an Argon2id hash. The plain password is not
             stored.
           </li>
           <li>
-            Email verification status and timestamps, and hashed tokens issued for email
-            verification (valid for 24 hours) and password reset (valid for 1 hour).
-            Used or expired tokens are deleted hourly.
+            Hashed tokens issued for email verification (valid for{' '}
+            {EMAIL_VERIFICATION_TOKEN_TTL_HOURS} hours) and password reset (valid for{' '}
+            {PASSWORD_RESET_TOKEN_TTL_HOURS} hour). {authTokenPurgeStatement()}
           </li>
           <li>
             Login session records: a hash of the session token, creation and expiry
-            times, and whether the session was signed out.
+            times, and whether the session was signed out (revoked).
           </li>
         </ul>
 
@@ -76,8 +116,8 @@ export function PrivacyPage() {
           </li>
           <li>
             A temporary copy of an uploaded file is written to server storage during
-            processing and deleted once processing finishes. Leftover temporary files
-            older than 24 hours are removed automatically.
+            processing and deleted once processing finishes.{' '}
+            {uploadOrphanCleanupStatement()}
           </li>
         </ul>
 
@@ -96,7 +136,10 @@ export function PrivacyPage() {
 
         <h3>Credits, usage and payments</h3>
         <ul>
-          <li>Your credit balance and ledger entries (grants, purchases, usage charges, refunds and adjustments).</li>
+          <li>
+            Your credit balance and ledger entries (such as grants, purchases, usage charges,
+            reversals, refunds and adjustments).
+          </li>
           <li>
             Usage records per turn: the model used, input and output token counts, whether
             an amount was estimated, tool charges such as web searches, and the total
@@ -113,14 +156,15 @@ export function PrivacyPage() {
         <h3>Technical, security and log data</h3>
         <ul>
           <li>
-            Request and error logs from the API server and its containers. These can
+            Request and error logs from the API server and its containers. These may
             include IP addresses, request method and path, status codes, request IDs,
             timings, account or document IDs, error details and short hashes used in
             place of an email address or rejected search query.
           </li>
           <li>
             Rate-limit counters stored in Redis, keyed by IP address, account ID or a
-            hash of an email address. These are short-lived and expire automatically.
+            hash of an email address. These expire automatically over their rate-limit
+            window.
           </li>
         </ul>
       </LegalSection>
@@ -150,22 +194,35 @@ export function PrivacyPage() {
         <p>
           The operator does not use your documents or conversations for advertising or to
           train AI models. Third-party providers process data to deliver their services as
-          described below and handle it under their own terms and privacy policies.
+          described below and handle it under their own terms and privacy policies; some
+          model providers may log or use prompts as described under OpenRouter and
+          underlying model vendors.
         </p>
       </LegalSection>
 
       <LegalSection id="third-parties" title="Third parties that receive data">
-        <p>Data is shared only as needed to run the service:</p>
+        <p>
+          Data is shared with the providers needed to run the service and disclosed where
+          required by law:
+        </p>
 
         <h3>OpenRouter and underlying model vendors</h3>
         <p>
-          To generate answers, the backend sends requests to OpenRouter at
-          <code> openrouter.ai</code>. These requests contain the system prompt, the
+          To generate answers, the backend sends requests to OpenRouter at{' '}
+          <code>openrouter.ai</code>. These requests contain the system prompt, the
           conversation history, relevant excerpts retrieved from your documents and tool
           results. OpenRouter routes the request to the provider of the configured model,
           so the underlying model vendor also receives that content. The app does not add
           your email address or account ID to these requests. OpenRouter returns the
           generated answer and token usage information.
+        </p>
+        <p>
+          OpenRouter and the underlying model vendors are independent third parties. They
+          set their own retention, logging and model-training terms, and the operator does
+          not control those practices. Some providers, particularly free or promotional
+          model tiers, may log or use prompts and other content sent to them, and their
+          terms can vary by model and provider. Do not upload or send content you are not
+          comfortable sending to third-party AI providers.
         </p>
 
         <h3>Cohere</h3>
@@ -173,7 +230,8 @@ export function PrivacyPage() {
           Cohere is used for embeddings. When a document is indexed, its chunk text is
           sent to Cohere to generate vectors. When you ask a question, the search query
           text is sent to Cohere to generate a query embedding. No email address or
-          account ID is added to these calls. Cohere returns the numerical vectors.
+          account ID is added to these calls. Cohere returns the numerical vectors and
+          handles the data under its own terms and privacy policy.
         </p>
 
         <h3>Tavily</h3>
@@ -183,7 +241,8 @@ export function PrivacyPage() {
           passed back to the model and may be shown as sources. Web search is only used
           when the operator configures a Tavily API key. The app rejects some queries
           that look like identifiers, tokens or overlong text before sending them, but
-          ordinary query text can still contain personal information.
+          ordinary query text can still contain personal information. Tavily handles the
+          data under its own terms and privacy policy.
         </p>
 
         <h3>Email provider</h3>
@@ -192,25 +251,26 @@ export function PrivacyPage() {
           configured by the operator. That provider receives the recipient email address,
           the subject and the message, which includes the verification or reset link
           containing a token. Email sending failures are logged with a short hash of the
-          recipient address rather than the full address.
+          recipient address rather than the full address. The email provider handles the
+          data under its own terms and privacy policy.
         </p>
 
         <h3>Cloudflare</h3>
         <p>
-          Cloudflare hosts the static frontend through Cloudflare Pages and provides DNS
-          for the service domains. Cloudflare therefore handles standard web request data
-          for the frontend, such as IP address, browser and request headers. The API
-          hostname is set to DNS-only in the deployment guide, so API traffic goes to the
-          cloud server directly after DNS resolution. The static frontend does not hold
-          account data.
+          The static frontend is hosted on Cloudflare (Workers static assets and
+          DNS), which also provides DNS for the service domains. Cloudflare may handle
+          standard web request data for the frontend, such as IP address, browser and
+          request headers, under its own terms and policies. The API hostname is
+          configured as DNS-only in the deployment guide, so API traffic goes to the AWS
+          server after DNS resolution. The static frontend does not hold account data.
         </p>
 
-        <h3>Cloud server provider</h3>
+        <h3>Cloud hosting provider</h3>
         <p>
           The API, PostgreSQL database, Redis, application logs, temporary uploads and
-          backups run on a cloud server, which the repository&apos;s deployment guide
-          configures on Oracle Cloud Infrastructure. The cloud provider hosts that
-          infrastructure and the data stored on it.
+          backups run on a cloud server hosted on Amazon Web Services (AWS). AWS hosts
+          that infrastructure and the data stored on it and may process infrastructure
+          logs under its own terms and policies.
         </p>
 
         <h3>Razorpay</h3>
@@ -223,12 +283,14 @@ export function PrivacyPage() {
           prefill value. You enter payment details in Razorpay&apos;s checkout, so those
           details go to Razorpay and not to the operator. The backend receives payment and
           webhook events with IDs, status, amount and signature data to confirm the
-          payment and handle refunds or disputes. Razorpay may also set its own cookies
-          when its checkout is opened.
+          payment and handle refunds or disputes. Razorpay may also set its own cookies or
+          similar storage when its checkout is opened, under its own policies; the
+          operator does not control those technologies. Razorpay handles the data under
+          its own terms and privacy policy.
         </p>
         <p>
-          The operator does not sell personal data. No advertising or analytics providers
-          are used.
+          The operator does not sell personal data. The service itself includes no
+          advertising or analytics trackers.
         </p>
       </LegalSection>
 
@@ -240,8 +302,19 @@ export function PrivacyPage() {
           server. Redis holds short-lived rate-limit counters and is configured without
           disk persistence in the provided deployment.
         </p>
+        {operator.hostingRegion !== null && (
+          <p>Data is stored on servers in {operator.hostingRegion}.</p>
+        )}
         <p>
-          Data is kept while your account is open. You can delete individual documents and
+          Data may be processed outside India. The AWS server hosting the service and the
+          AI, embedding, search, email and payment providers listed above may store or
+          process data in countries other than India, where privacy and data-protection
+          laws may differ. The operator does not control where those providers process
+          data.
+        </p>
+        <p>
+          Account data is kept while your account is open, except for copies in backups,
+          logs and records described below. You can delete individual documents and
           conversations in the app; deleting a document cascades to its chunks and
           deleting a conversation deletes its messages and its agent checkpoint thread.
         </p>
@@ -249,11 +322,10 @@ export function PrivacyPage() {
         <h3>What account deletion removes</h3>
         <p>
           You can delete your account in Settings under Account, confirmed with your
-          current password. The backend first deletes the agent checkpoint thread for each
-          of your conversations, then deletes your user record. Foreign-key cascades
-          remove your profile, login sessions, verification and reset tokens, documents
-          and chunks, chat sessions and messages, credit account and ledger and payment
-          orders. The session cookie is cleared.
+          current password. {accountDeletionSummary()} The backend deletes the agent
+          checkpoint thread for each of your conversations before deleting your user
+          record, and foreign-key cascades remove the remaining records. The session
+          cookie is cleared, and the app clears the locally stored active conversation ID.
         </p>
 
         <h3>What account deletion does not remove</h3>
@@ -265,14 +337,14 @@ export function PrivacyPage() {
           </li>
           <li>
             The server&apos;s unsettled-usage log (<code>unsettled_usage.jsonl</code>),
-            which may contain your account ID, credit units, a reference and usage
-            metadata for a charge that could not be settled immediately, until the
-            operator clears or replays it.
+            which may contain your account ID, credit units, a reference, usage
+            metadata and a timestamp for a charge that could not be settled immediately,
+            until the operator clears or replays it.
           </li>
           <li>
-            Server and container logs, which are rotated (by default up to five files of
-            10 MB per service) and may contain your account ID, document IDs and technical
-            request data, including the deletion event itself.
+            Server and container logs, which are rotated (by default up to {LOG_MAX_FILES}{' '}
+            files of {LOG_MAX_FILE_MB} MB per service) and may contain your account ID,
+            document IDs and technical request data, including the deletion event itself.
           </li>
           <li>
             Rate-limit counters in Redis, which are not linked to your profile and expire
@@ -280,15 +352,15 @@ export function PrivacyPage() {
           </li>
           <li>
             Backups: the deployment guide sets up nightly database dumps and keeps the
-            newest 14 on the server, so deleted data can remain in a backup until it is
-            rotated out (about 14 days if nightly backups run normally). The operator may
-            also keep copies of backups off the server; those copies are kept until the
-            operator deletes them.
+            newest {BACKUP_RETENTION_DAYS} on the server, so deleted data can remain in a
+            backup until it is rotated out (about {BACKUP_RETENTION_DAYS} days if nightly
+            backups run normally). The operator may also keep copies of backups off the
+            server; those copies are kept until the operator deletes them.
           </li>
           <li>
             Copies held by third parties under their own policies, such as payment
             records held by Razorpay or email delivery records held by the email provider.
-            The operator can request deletion where a provider supports it but does not
+            The operator may request deletion where a provider supports it but does not
             control those systems.
           </li>
         </ul>
@@ -299,18 +371,21 @@ export function PrivacyPage() {
           The app sets one cookie: <code>memora_session</code>. It holds your session
           token, is <code>HttpOnly</code> and <code>SameSite=Lax</code>, is scoped to the
           API domain, and is marked <code>Secure</code> when the deployment enables it
-          (as in production HTTPS). The backend stores only a hash of the token. The
-          cookie is set for up to 30 days; sessions expire after 7 days without activity
-          and have an absolute limit of 30 days.
+          (production requires it over HTTPS). The backend stores only a hash of the
+          token. The cookie is set for up to {SESSION_ABSOLUTE_MAX_DAYS} days; sessions
+          expire after {SESSION_INACTIVITY_DAYS} days without activity and have an
+          absolute limit of {SESSION_ABSOLUTE_MAX_DAYS} days.
         </p>
         <p>
           The app also stores three preferences in your browser&apos;s local storage:{' '}
           <code>memora.theme</code> (dark or light theme),{' '}
           <code>memora.sidebarCollapsed</code> (sidebar layout) and{' '}
-          <code>memora.activeSessionId</code> (the last open conversation). These stay on
-          your device until you clear browser storage. The operator does not use
-          analytics or advertising cookies. Razorpay may set its own cookies when its
-          checkout is opened, as noted above.
+          <code>memora.activeSessionId</code> (the last open conversation). Theme and
+          sidebar preferences stay on your device until you clear browser storage. The
+          active conversation ID is cleared when you sign in, sign out, delete your
+          account, or your session ends. The operator does not use analytics or
+          advertising cookies. Razorpay Checkout may set its own cookies or similar
+          storage when it is opened, as noted above.
         </p>
       </LegalSection>
 
@@ -333,17 +408,18 @@ export function PrivacyPage() {
         <p>
           You can ask the operator to give you access to the personal data held about
           you, correct inaccurate data, delete your account and data, or restrict or
-          object to certain processing. You can ask for a copy of data you provided in a
-          portable format. You can delete your account directly in Settings under
-          Account, or contact <SupportEmail /> for a request.
+          object to certain processing. You can also ask for a copy of data you provided;
+          there is no self-service export tool, so the operator will handle such requests
+          manually where applicable. You can delete your account directly in Settings
+          under Account, or contact <SupportEmail /> for a request.
         </p>
         <p>
           The operator may ask you to verify your identity, for example by writing from
           the account email address, before acting on a request. Some records may be kept
-          where the law requires it or where the data does not identify you. If you are
-          in India, the Digital Personal Data Protection Act, 2023 and the rules made
-          under it may give you additional rights; the operator will handle requests in
-          line with applicable law.
+          where the law requires it or where the data does not identify you. If you are in
+          India or another jurisdiction, applicable data-protection law may give you
+          additional rights; the operator will handle requests in line with applicable
+          law.
         </p>
       </LegalSection>
 
@@ -352,7 +428,8 @@ export function PrivacyPage() {
           {product} is not intended for anyone under {MINIMUM_AGE}. The operator does not
           knowingly collect personal data from children under {MINIMUM_AGE}. If you
           believe a child has created an account or provided personal data, contact{' '}
-          <SupportEmail /> and the operator will delete the account and data.
+          <SupportEmail /> and the operator will review the account and delete it and its
+          associated data where appropriate.
         </p>
       </LegalSection>
 
@@ -360,10 +437,10 @@ export function PrivacyPage() {
         <p>
           The operator may update this policy when the service or its data practices
           change. The current version is always on this page with its &quot;Last
-          updated&quot; date. If a change is material, the operator will make reasonable
-          efforts to notify account holders, for example by email or an in-app notice,
-          before it takes effect. If you do not agree with an update, stop using the
-          service and delete your account.
+          updated&quot; date. If a change is material, the operator may notify account
+          holders by email or an in-app notice where practical. Continued use after an
+          update means you accept the updated policy. If you do not agree with an update,
+          stop using the service and delete your account.
         </p>
       </LegalSection>
 
@@ -380,9 +457,9 @@ export function PrivacyPage() {
           {operator.hasPhone && <li>Phone: {operator.phone}</li>}
         </ul>
         <p>
-          The operator aims to respond {SUPPORT_RESPONSE_TIME}. If you are in India, you
-          can use this contact for grievances under applicable data-protection law. See
-          also the <Link to="/contact">Contact page</Link>,{' '}
+          The operator aims to respond {SUPPORT_RESPONSE_TIME}. You can also use this
+          contact for privacy grievances or complaints under applicable law. See also the{' '}
+          <Link to="/contact">Contact page</Link>,{' '}
           <Link to="/terms">Terms of Service</Link> and{' '}
           <Link to="/refund-policy">Cancellation and Refund Policy</Link>.
         </p>

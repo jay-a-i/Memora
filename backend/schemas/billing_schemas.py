@@ -31,6 +31,9 @@ class LedgerEntryResponse(BaseModel):
     balance_after_credits: str
     # A whitelisted description derived from the row; never the raw meta JSON.
     summary: str
+    # Provider payment/refund id for purchases and reversals only. Omitted from
+    # usage, grant, refund and adjustment payloads.
+    reference: str | None = None
     created_at: datetime
 
 

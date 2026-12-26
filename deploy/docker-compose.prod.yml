@@ -29,6 +29,12 @@ x-backend-env: &backend-env
     UPLOAD_DIR: /data/uploads
     UNSETTLED_LOG_PATH: /data/logs/unsettled_usage.jsonl
 
+# Memory limits (`mem_limit`) are upper caps, not reservations: they do not sum
+# to the host's RAM and are not all reached at once. The stack targets a 2 GB
+# t4g.small with 4 GB swap (see deploy/README.md). Watch `free -h` and
+# `docker stats`; under memory pressure, lower the PostgreSQL cap (3g, the
+# largest) first, then the backend cap (2g). Values are intentionally left as
+# caps for larger hosts.
 services:
   caddy:
     image: caddy:2-alpine

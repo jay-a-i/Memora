@@ -3,9 +3,11 @@
  *
  * These are templates grounded in what the code does, not legal advice. Every
  * choice the operator must make lives here as a named constant so it can be
- * reviewed and changed in one place before launch. Each constant is marked
- * `DECISION FOR OWNER`; the PR description lists every one with its default
- * and rationale.
+ * reviewed and changed in one place before launch. Operator-specific build-time
+ * values (name, support email, address, jurisdiction city, hosting region) live
+ * in `src/config.ts` and are supplied through env variables. Each constant is
+ * marked `DECISION FOR OWNER`; the PR description lists every one with its
+ * default and rationale.
  */
 
 // DECISION FOR OWNER: Date shown as "Last updated" on every legal page.
@@ -17,12 +19,6 @@ export const LEGAL_LAST_UPDATED = '2026-12-23';
 // Default: 18, so the service is limited to adults and the operator does not
 // knowingly collect personal data from minors.
 export const MINIMUM_AGE = 18;
-
-// DECISION FOR OWNER: City whose courts have jurisdiction under the Terms.
-// Default: a clearly marked placeholder, because the repository contains no
-// operator address or city and choosing one would invent a fact. Replace
-// [SET JURISDICTION_CITY] with the operator's chosen city before launch.
-export const JURISDICTION_CITY = '[SET JURISDICTION_CITY]';
 
 // DECISION FOR OWNER: Number of days after purchase during which unused
 // credits from that purchase can be refunded on request.

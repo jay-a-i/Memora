@@ -147,6 +147,8 @@ export interface LedgerEntryDto {
   balance_after_units: number;
   balance_after_credits: string;
   summary: string;
+  /** Provider payment/refund id, present only for purchase and reversal rows. */
+  reference?: string | null;
   created_at: string;
 }
 

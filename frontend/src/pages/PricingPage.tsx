@@ -7,6 +7,12 @@ import { IconMoon, IconSun } from '../components/ui/Icon';
 import { operator } from '../config';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useTheme } from '../hooks/useTheme';
+import {
+  OPERATOR_ROLE,
+  creditExpiryStatement,
+  refundWindowPhrase,
+} from '../legal/facts';
+import { REFUND_TIMELINE } from '../legal/policy';
 import type { CreditPackDto, CreditPacksDto } from '../types/api';
 
 function formatPaise(paise: number): string {
@@ -202,6 +208,23 @@ export function PricingPage() {
           <p className="mt-3 text-[11px] leading-relaxed text-ink-muted">
             Prices are in INR. The figures above are derived from the configured
             pack prices and credit counts; no usage amount is estimated here.
+          </p>
+        </section>
+
+        <section className="mt-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <h2 className="text-base font-semibold tracking-tight text-ink">Before you buy</h2>
+          <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+            Credit packs are sold by {operator.name}, {OPERATOR_ROLE}.{' '}
+            {creditExpiryStatement()} Unused credits from a purchase may be refunded on
+            request within {refundWindowPhrase()} of purchase, as described in the{' '}
+            <Link
+              to="/refund-policy"
+              className="font-medium text-ink underline underline-offset-2"
+            >
+              Cancellation and Refund Policy
+            </Link>
+            . Approved refunds are sent to the original payment method and are{' '}
+            {REFUND_TIMELINE}.
           </p>
         </section>
 

@@ -1,3 +1,0 @@
-# SPA fallback for Cloudflare Pages: unknown paths serve the app shell;
-# real static assets are still served first.
-/* /index.html 200

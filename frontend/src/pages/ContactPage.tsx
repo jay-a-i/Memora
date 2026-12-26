@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { LegalLayout, LegalSection } from '../components/legal/LegalLayout';
 import { SupportEmail } from '../components/legal/SupportEmail';
 import { operator } from '../config';
+import { OPERATOR_ROLE, PAYMENT_ID_SOURCE_TEXT } from '../legal/facts';
 import { SUPPORT_RESPONSE_TIME } from '../legal/policy';
 
 function OperatorValue({ value }: { value: string }) {
@@ -24,7 +25,7 @@ export function ContactPage() {
       metaDescription={`How to reach the operator of ${product} for support, privacy or billing questions.`}
     >
       <p>
-        {product} is operated by {operator.name}, a solo individual. Use the details below
+        {product} is operated by {operator.name}, {OPERATOR_ROLE}. Use the details below
         for support, privacy requests, billing questions or legal notices.
       </p>
 
@@ -56,8 +57,8 @@ export function ContactPage() {
         <ul>
           <li>Your account email address.</li>
           <li>
-            The Razorpay payment ID (it usually starts with <code>pay_</code> and appears
-            in the payment confirmation or receipt).
+            The Payment ID for the purchase ({PAYMENT_ID_SOURCE_TEXT}). It usually starts
+            with <code>pay_</code>.
           </li>
           <li>The pack you bought, the purchase date and the amount in INR.</li>
           <li>A short description of what happened, including any error message you saw.</li>

@@ -72,6 +72,8 @@ fake timers to exercise schedulers:
 | `VITE_OPERATOR_ADDRESS` | yes for legal pages | Postal address shown on the public legal and contact pages |
 | `VITE_OPERATOR_PHONE` | no | Optional phone number; the phone line is omitted when empty |
 | `VITE_PRODUCT_NAME` | no | Product name used in page titles and policy text; defaults to `Memora` |
+| `VITE_JURISDICTION_CITY` | yes for legal pages | City whose courts have jurisdiction under the Terms; shows `[SET VITE_JURISDICTION_CITY]` when missing |
+| `VITE_HOSTING_REGION` | no | Optional hosting region shown in the Privacy Policy (for example `Asia Pacific (Sydney)`); the region sentence is omitted when empty |
 
 `VITE_API_BASE_URL` is required for `npm run build`. The Vite config fails the
 build when it is missing, and `src/config.ts` also throws if a production
@@ -81,11 +83,13 @@ convenience. Copy `.env.example` to `.env` for local development.
 
 The operator values are also read at build time and baked into the bundle.
 Real operator details are never committed to the repository: set them in your
-local `.env` for testing and in the deployment build environment (for example
-Cloudflare Pages project variables) for production. When a required operator
-value is missing, the public pages show a clearly marked placeholder such as
-`[SET VITE_OPERATOR_NAME]` (never `undefined`) and `npm run build` prints a
-warning naming the missing variables, but the build still succeeds.
+local `.env` for testing and in the deployment build environment (Cloudflare
+Workers build variables) for production. When a required operator
+value (`VITE_OPERATOR_NAME`, `VITE_SUPPORT_EMAIL`, `VITE_OPERATOR_ADDRESS` or
+`VITE_JURISDICTION_CITY`) is missing, the public pages show a clearly marked
+placeholder such as `[SET VITE_OPERATOR_NAME]` (never `undefined`) and
+`npm run build` prints one consolidated warning naming every missing variable,
+but the build still succeeds.
 
 ## Public legal and contact pages
 
@@ -100,12 +104,27 @@ They share `LegalLayout` (title, last-updated date, table of contents on the
 long pages, link back to the app) and `SiteFooter` (Terms, Privacy, Refund
 policy, Contact, Pricing). The footer is also shown on the login, signup,
 email-verification, forgot-password and reset-password pages. The routes are
-lazy-loaded from `src/App.tsx`; `public/_redirects` (`/* /index.html 200`)
-provides the SPA fallback on Cloudflare Pages so direct links and reloads work.
+lazy-loaded from `src/App.tsx`; `wrangler.jsonc` sets
+`assets.not_found_handling` to `single-page-application` so direct links and
+reloads work on Cloudflare Workers static assets.
 
 The texts are templates grounded in what the code does, not legal advice. Every
 policy choice the operator must make is a `// DECISION FOR OWNER` constant in
 `src/legal/policy.ts` (see the file for the full list and defaults).
+Operational facts shared by several pages (operator role wording, token purge and
+orphan-upload timing, log rotation, backup retention, third-party processor list
+and the statement helpers built from the constants) live in
+`src/legal/facts.ts`. Privacy and Terms open with a plain-language "In short"
+summary box generated from those same helpers, so the summary cannot drift from
+the policy body. `tests/legalFacts.test.ts` fails if a legal page or `/pricing`
+hard-codes a number or shared phrase that exists in `policy.ts` or `facts.ts`.
+
+`docs/legal-audit.md` audits the Privacy Policy and Cancellation and Refund
+Policy claim by claim against the code, lists wording that was softened or
+removed, and ends with a "Needs the owner" checklist for statements that are
+policy choices or cannot be verified from the repository (third-party provider
+terms, hosting regions, backups, refund operations and so on). Refresh the
+audit whenever a policy text or the underlying code changes.
 
 ### Preview the pages
 
@@ -130,20 +149,23 @@ changes or before launch.
 ### Owner checklist before applying for a payment gateway review
 
 1. Fill the build-time env values: `VITE_OPERATOR_NAME`, `VITE_SUPPORT_EMAIL`,
-   `VITE_OPERATOR_ADDRESS`, and optionally `VITE_OPERATOR_PHONE` and
-   `VITE_PRODUCT_NAME`. Do not commit them.
-2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. In
-   particular replace the `JURISDICTION_CITY` placeholder with the real city
-   and confirm the refund window, expiry rule, response time, refund timeline
-   and liability cap/floor are what you intend to offer.
-3. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
+   `VITE_OPERATOR_ADDRESS`, `VITE_JURISDICTION_CITY`, and optionally
+   `VITE_OPERATOR_PHONE`, `VITE_PRODUCT_NAME` and `VITE_HOSTING_REGION`.
+   Do not commit them.
+2. Decide every `DECISION FOR OWNER` constant in `src/legal/policy.ts`. Confirm
+   the refund window, expiry rule, response time, refund timeline and liability
+   cap/floor are what you intend to offer.
+3. Work through the "Needs the owner" list at the end of `docs/legal-audit.md`
+   (legal review, provider terms and processing locations, refund process,
+   backup practice, privacy request workflow and similar items).
+4. Read the three policies (Terms, Privacy, Cancellation and Refund) and the
    Contact page against the real product, hosting and payment setup; update any
    statement that no longer matches what the service does.
-4. Have the texts reviewed by a qualified person (for example a lawyer) if
+5. Have the texts reviewed by a qualified person (for example a lawyer) if
    possible. They are templates, not legal advice.
-5. Deploy the frontend build with the values set and confirm the build output
+6. Deploy the frontend build with the values set and confirm the build output
    no longer warns about missing operator variables.
-6. Open every page logged out in a private/incognito window: `/terms`,
+7. Open every page logged out in a private/incognito window: `/terms`,
    `/privacy`, `/refund-policy`, `/contact` and `/pricing`, plus the footer
    links on login and signup. Check that no placeholders remain, the contact
    email is a working `mailto:` link, the last-updated date is visible and
@@ -163,25 +185,51 @@ notice offers the existing resend action instead of redirecting, so a missing
 mail cannot create a navigation loop. `ApiError` keeps that code alongside the
 human-readable message.
 
-## Production deployment (Cloudflare Pages)
+## Production deployment (Cloudflare Workers)
 
-The static build is served by Cloudflare Pages at `https://app.<DOMAIN>`
-while the API runs on the VM at `https://api.<DOMAIN>` (same registrable
-domain, so the session cookie is same-site). Pages project settings:
+The static build is served by a Cloudflare Workers static-assets project at
+`https://app.<DOMAIN>` while the API runs on the VM at `https://api.<DOMAIN>`
+(same registrable domain, so the session cookie is same-site). `wrangler.jsonc`
+configures the Worker (`name` `memora`, `assets.directory` `./dist`,
+`assets.not_found_handling` `single-page-application`). Worker build settings:
 
 | Setting | Value |
 | --- | --- |
 | Root directory | `frontend` |
 | Build command | `npm ci && npm run build` |
+| Deploy command | `npx wrangler deploy` |
 | Build output directory | `dist` |
-| Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Pages project defaults otherwise) |
-| `VITE_API_BASE_URL` | `https://api.<DOMAIN>/api/v1` |
+| Node.js version | `22` (see `frontend/.nvmrc`; also set `NODE_VERSION=22` if your Worker build defaults otherwise) |
+
+### Cloudflare build variables
+
+Set **every** variable below in the Cloudflare dashboard under **Settings >
+Variables and Secrets > Build variables** for the Worker (the same values go
+in your local `frontend/.env` for development). All of them are read by Vite
+**at build time** and baked into the bundle, so **changing any value requires
+redeploying** the Worker; editing a variable alone does not update the live
+site.
+
+| Variable | Required | Example value | Purpose |
+| --- | --- | --- | --- |
+| `VITE_API_BASE_URL` | yes | `https://api.example.com/api/v1` | API root, including the `/api/v1` prefix |
+| `VITE_OPERATOR_NAME` | yes | `Asha Rao` | Operator's name on the legal and contact pages |
+| `VITE_SUPPORT_EMAIL` | yes | `support@example.com` | Support email shown on the legal and contact pages |
+| `VITE_OPERATOR_ADDRESS` | yes | `1 Example Road, Example City, India` | Postal address shown on the legal and contact pages |
+| `VITE_OPERATOR_PHONE` | no | `+91 98765 43210` | Optional phone number; omit the line when empty |
+| `VITE_PRODUCT_NAME` | no | `Memora` | Product name in titles and policy text; defaults to `Memora` |
+| `VITE_JURISDICTION_CITY` | yes | `Bengaluru` | City whose courts have jurisdiction under the Terms |
+| `VITE_HOSTING_REGION` | no | `Asia Pacific (Mumbai)` | Optional region shown in the Privacy Policy; omitted when empty |
 
 `VITE_API_BASE_URL` is read **at build time** and baked into the bundle:
-changing the API domain means changing the variable and rebuilding, not
-just editing a served config file. `public/_redirects` provides the SPA
-fallback (`/* /index.html 200`) and `public/_headers` sets
-`X-Content-Type-Options: nosniff`, `Referrer-Policy:
+changing the API domain means changing the variable and redeploying, not
+just editing a served config file. The same applies to every variable in the
+table above, including the legal/contact values.
+
+The Worker's custom domain `app.<DOMAIN>` is added under the Worker's
+**Settings > Domains & Routes** in the Cloudflare dashboard. SPA deep links are handled by
+`wrangler.jsonc` (`assets.not_found_handling: "single-page-application"`), and
+`public/_headers` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
 response. No Content-Security-Policy is set yet: adding one safely
 requires testing the built app in a browser, with `connect-src` naming
@@ -223,7 +271,7 @@ both derived from the backend Pydantic schemas. No component calls `fetch`.
 | `GET /documents/{id}/chunks` | `chunk_index`, `content`, `metadata` |
 | `DELETE /documents/{id}` | 204; chunks cascade |
 | `GET /billing/balance` | Integer units plus a decimal credit string |
-| `GET /billing/ledger` | Newest-first keyset page; accepts `limit` and `before_id` |
+| `GET /billing/ledger` | Newest-first keyset page; accepts `limit` and `before_id`. Entries include a `reference` only for `purchase` (Payment ID) and `reversal` (Refund ID) rows; `meta` is never returned |
 | `POST /admin/credits/grant` | Admin only; body carries the idempotency key |
 
 Four contract details that drove real implementation decisions:
@@ -329,6 +377,7 @@ src/
     ui/        Button, Icon, Modal, Notice, Skeleton, TextField, ErrorBoundary
     chat/      MessageList, MessageItem, MessageComposer, ToolActivity, Sources
     auth/      AuthLayout
+    billing/   BuyCreditsModal, BillingHistory, razorpayCheckout
     settings/  SettingsModal, ThemeSettings, AccountSettings
   sidebar/     Sidebar, ProfileMenu, SessionList, SessionItem
   documents/   UploadDocument, DocumentItem, DocumentStatusBadge
@@ -375,7 +424,7 @@ Password reset flow is available via public `/forgot-password` and `/reset-passw
 
 **Rate limiting:** Redis outages produce a controlled 503 with a `Retry-After: 5` header; the limiter never fails open.
 
-**Credits:** The chat header shows the account balance as the backend's decimal credit string; the UI never parses it as a float. At the default backend scale one stored unit is $0.000001 (`CREDIT_UNITS_PER_USD=1_000_000`), and one displayed credit is 10,000 units, or $0.01 at `MARKUP=1`. `useCredits` loads the balance with `GET /billing/balance` when the authenticated workspace mounts and the final `done` event of a turn updates it from `usage.balance`. A `402` from `POST /chat/stream` is shown as a "Not enough credits" notice, the question is returned to the composer, and the balance is refreshed. The 402 payload also carries `available_units` (balance minus what concurrent runs have reserved); the client reads 402 by status, so the field is currently informational only. Because the backend checks credits before claiming the turn, the same question can be sent again after a top-up; a free replay of a completed turn succeeds even at zero balance.
+**Credits:** The chat header shows the account balance as the backend's decimal credit string; the UI never parses it as a float. At the default backend scale one stored unit is $0.000001 (`CREDIT_UNITS_PER_USD=1_000_000`), and one displayed credit is 10,000 units, or $0.01 at `MARKUP=1`. `useCredits` loads the balance with `GET /billing/balance` when the authenticated workspace mounts and the final `done` event of a turn updates it from `usage.balance`. A `402` from `POST /chat/stream` is shown as a "Not enough credits" notice, the question is returned to the composer, and the balance is refreshed. The 402 payload also carries `available_units` (balance minus what concurrent runs have reserved); the client reads 402 by status, so the field is currently informational only. Because the backend checks credits before claiming the turn, the same question can be sent again after a top-up; a free replay of a completed turn succeeds even at zero balance. Settings > Billing shows the ledger from `GET /billing/ledger`; purchase rows label the provider payment id as "Payment ID" and reversal rows label the refund id as "Refund ID", each with a copy button for support or refund requests.
 
 A reply stopped by `MAX_OUTPUT_TOKENS_PER_CALL` ends with the backend's `[Response cut off at the configured length limit.]` text. It arrives as an ordinary `chunk` and is rendered with the answer; the frontend needs no special handling.
 
