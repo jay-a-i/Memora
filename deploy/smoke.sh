@@ -55,6 +55,10 @@ curl -sS --max-time 15 -D "${preflight_headers}" -o /dev/null -X OPTIONS \
   -H "Origin: ${APP_ORIGIN}" \
   -H "Access-Control-Request-Method: GET" \
   "${API_BASE}/documents/" 2>/dev/null || true
+# curl -D writes CRLF line endings; strip carriage returns so grep patterns
+# anchored at end-of-line match header values exactly.
+tr -d '\r' < "${preflight_headers}" > "${preflight_headers}.clean" \
+  && mv "${preflight_headers}.clean" "${preflight_headers}"
 if grep -qi "^access-control-allow-origin: ${APP_ORIGIN}$" "${preflight_headers}" \
     && grep -qi '^access-control-allow-credentials: true' "${preflight_headers}"; then
   pass "CORS preflight from ${APP_ORIGIN} allowed with credentials"
@@ -67,6 +71,8 @@ curl -sS --max-time 15 -D "${evil_headers}" -o /dev/null -X OPTIONS \
   -H "Origin: https://evil.example.com" \
   -H "Access-Control-Request-Method: GET" \
   "${API_BASE}/documents/" 2>/dev/null || true
+tr -d '\r' < "${evil_headers}" > "${evil_headers}.clean" \
+  && mv "${evil_headers}.clean" "${evil_headers}"
 if grep -qi '^access-control-allow-origin:' "${evil_headers}"; then
   fail "CORS preflight from a random origin unexpectedly allowed"
 else
@@ -85,6 +91,8 @@ else
     -c "${JAR}" -w '%{http_code}' -H 'Content-Type: application/json' \
     -d "{\"username_or_email\":\"${TEST_EMAIL}\",\"password\":\"${TEST_PASSWORD}\"}" \
     "${API_BASE}/auth/login" 2>/dev/null || true)"
+  tr -d '\r' < "${HEADERS}" > "${HEADERS}.clean" \
+    && mv "${HEADERS}.clean" "${HEADERS}"
   if [[ "${login_code}" != "200" ]]; then
     fail "POST /auth/login with the test account -> ${login_code} (expected 200)"
     skip "SSE first-bytes check (login failed)"
