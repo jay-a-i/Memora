@@ -28,18 +28,30 @@ LENGTH_LIMIT_NOTICE = "\n\n[Response cut off at the configured length limit.]"
 # documented requirement, are not universal across OpenRouter models, and
 # change latency, token usage and request compatibility. A model that supports
 # them can be configured deliberately later behind an explicit setting.
-llm = ChatOpenAI(
-    model=settings.LLM,
-    base_url="https://openrouter.ai/api/v1",
-    api_key=settings.OPENROUTER_API_KEY,
-    streaming=True,
-    # Usage metadata is only emitted by OpenRouter while streaming. Without
-    # this the node has no token counts to meter and must estimate them.
-    stream_usage=True,
-    # langchain-openai 1.8.6 accepts ``max_tokens`` here and serializes it as
-    # OpenRouter's supported ``max_completion_tokens`` request field.
-    max_tokens=settings.MAX_OUTPUT_TOKENS_PER_CALL,
-).bind_tools(
+#
+# OpenRouter provider preferences are opt-in: when configured they are sent as
+# the request's ``provider`` object; when empty no provider field is sent.
+def _build_chat_model() -> ChatOpenAI:
+    kwargs = {
+        "model": settings.LLM,
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": settings.OPENROUTER_API_KEY,
+        "streaming": True,
+        # Usage metadata is only emitted by OpenRouter while streaming. Without
+        # this the node has no token counts to meter and must estimate them.
+        "stream_usage": True,
+        # langchain-openai 1.8.6 accepts ``max_tokens`` here and serializes it
+        # as OpenRouter's supported ``max_completion_tokens`` request field.
+        "max_tokens": settings.MAX_OUTPUT_TOKENS_PER_CALL,
+    }
+    if settings.OPENROUTER_PROVIDER_PREFS:
+        kwargs["extra_body"] = {
+            "provider": settings.OPENROUTER_PROVIDER_PREFS,
+        }
+    return ChatOpenAI(**kwargs)
+
+
+llm = _build_chat_model().bind_tools(
     tools=tool_schemas,
     tool_choice=settings.TOOL_CHOICE,
     parallel_tool_calls=settings.PARALLEL_TOOL_CALL,

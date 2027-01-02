@@ -153,9 +153,11 @@ Fill `deploy/.env.production` (it is git-ignored; never commit it):
   likewise `REDIS_PASSWORD` / `REDIS_URL`.
 - `DOMAIN` = your registrable domain (the example ships the current one;
   change it here only — code never hardcodes it).
-- `LLM`, `EMBEDDING_MODEL`, `MODEL_PRICES`: copy the real model ids and
-  per-token prices from the provider pages (see "Setting prices" in
-  `backend/README.md`). Prices must not be zero in production unless the
+- `LLM`, `EMBEDDING_MODEL`, `MODEL_PRICES`, `OPENROUTER_PROVIDER_PREFS`:
+  copy the real model ids and per-token prices from the provider pages (see
+  "Setting prices" in `backend/README.md`). Use a fixed model id (never a
+  `~...-latest` alias) and set `MODEL_PRICES` to the list/peak price, never a
+  temporary promo price. Prices must not be zero in production unless the
   model id ends in `:free`.
 - `EMBEDDING_PRICE_PER_MTOK_USD`: the real Cohere price per million
   tokens (§ "Setting prices" in `backend/README.md`).
@@ -165,6 +167,23 @@ Fill `deploy/.env.production` (it is git-ignored; never commit it):
   `production`** before the first start: with placeholders or an insecure
   cookie the backend now refuses to boot — that refusal is the guardrail
   working, fix the env value it names rather than working around it.
+
+### OpenRouter provider routing and price cap
+
+By default OpenRouter load-balances each request across every provider serving
+the model, and providers may charge different prices while the app bills from
+`MODEL_PRICES`. `OPENROUTER_PROVIDER_PREFS` is an optional JSON object sent as
+the request's `provider` object; when empty, no routing preferences are sent.
+Use `order`/`only`/`ignore` and `allow_fallbacks` to control routing and
+fallbacks. `max_price` caps prompt and completion prices in USD per million
+tokens (the same unit as `MODEL_PRICES`). Startup refuses a cap higher than the
+billed price (the error names both values; equal or lower is allowed), and in
+production a missing `max_price` with `ALLOW_ZERO_PRICES=false` logs a WARNING
+that provider prices are uncapped. If no provider satisfies the constraints,
+OpenRouter returns an error and the request fails (the user gets the generic
+stream error and is not charged), so keep the cap at or above the typical price
+range. See "OpenRouter provider routing and price cap" in
+`backend/README.md` and the recommended lines in the template.
 
 Sanity-check the stack renders before building anything:
 

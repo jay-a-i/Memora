@@ -3,7 +3,7 @@ import json
 import logging
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -42,6 +42,115 @@ class CreditPack(BaseModel):
         if isinstance(value, str):
             return value.strip()
         return value
+
+
+# OpenRouter's ``provider`` routing object accepts only these keys. Unknown
+# keys, wrong types and negative prices fail startup instead of being ignored.
+_OPENROUTER_PROVIDER_KEYS = frozenset(
+    {
+        "order",
+        "only",
+        "ignore",
+        "allow_fallbacks",
+        "require_parameters",
+        "data_collection",
+        "zdr",
+        "quantizations",
+        "sort",
+        "max_price",
+    }
+)
+_OPENROUTER_MAX_PRICE_KEYS = frozenset({"prompt", "completion", "request"})
+_OPENROUTER_BOOL_KEYS = frozenset(
+    {"allow_fallbacks", "require_parameters", "zdr"}
+)
+_OPENROUTER_LIST_KEYS = frozenset({"order", "only", "ignore", "quantizations"})
+_OPENROUTER_SORT_VALUES = frozenset({"price", "throughput", "latency"})
+
+
+def _validate_openrouter_provider_prefs(raw: dict) -> dict:
+    """Validate and normalise OpenRouter's ``provider`` routing object.
+
+    ``max_price`` numbers are checked with ``Decimal`` but stored as JSON
+    numeric values (int/float) so they serialise as numbers, not strings or
+    Decimal objects.
+    """
+    unknown = sorted(set(raw) - _OPENROUTER_PROVIDER_KEYS)
+    if unknown:
+        raise ValueError(
+            "OPENROUTER_PROVIDER_PREFS has unknown key(s): "
+            f"{', '.join(unknown)}. Allowed keys: "
+            f"{', '.join(sorted(_OPENROUTER_PROVIDER_KEYS))}."
+        )
+
+    cleaned: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in _OPENROUTER_BOOL_KEYS:
+            if not isinstance(value, bool):
+                raise ValueError(
+                    f"OPENROUTER_PROVIDER_PREFS.{key} must be a boolean."
+                )
+            cleaned[key] = value
+        elif key == "data_collection":
+            if not isinstance(value, str) or value not in ("allow", "deny"):
+                raise ValueError(
+                    'OPENROUTER_PROVIDER_PREFS.data_collection must be "allow" '
+                    'or "deny".'
+                )
+            cleaned[key] = value
+        elif key in _OPENROUTER_LIST_KEYS:
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ValueError(
+                    f"OPENROUTER_PROVIDER_PREFS.{key} must be a list of strings."
+                )
+            cleaned[key] = list(value)
+        elif key == "sort":
+            if not isinstance(value, str) or value not in _OPENROUTER_SORT_VALUES:
+                raise ValueError(
+                    "OPENROUTER_PROVIDER_PREFS.sort must be one of "
+                    "'price', 'throughput' or 'latency'."
+                )
+            cleaned[key] = value
+        elif key == "max_price":
+            if not isinstance(value, dict):
+                raise ValueError(
+                    "OPENROUTER_PROVIDER_PREFS.max_price must be an object with "
+                    "prompt, completion and/or request prices."
+                )
+            unknown_prices = sorted(set(value) - _OPENROUTER_MAX_PRICE_KEYS)
+            if unknown_prices:
+                raise ValueError(
+                    "OPENROUTER_PROVIDER_PREFS.max_price has unknown key(s): "
+                    f"{', '.join(unknown_prices)}. Allowed keys: prompt, "
+                    "completion, request."
+                )
+            prices: dict[str, int | float] = {}
+            for price_key, price_value in value.items():
+                if isinstance(price_value, bool) or not isinstance(
+                    price_value, (int, float, Decimal)
+                ):
+                    raise ValueError(
+                        f"OPENROUTER_PROVIDER_PREFS.max_price.{price_key} must "
+                        "be a non-negative JSON number (not a string)."
+                    )
+                amount = Decimal(str(price_value))
+                if not amount.is_finite() or amount < 0:
+                    raise ValueError(
+                        f"OPENROUTER_PROVIDER_PREFS.max_price.{price_key} must "
+                        "be a finite, non-negative number."
+                    )
+                if isinstance(price_value, Decimal):
+                    prices[price_key] = (
+                        int(amount)
+                        if amount == amount.to_integral_value()
+                        else float(amount)
+                    )
+                else:
+                    prices[price_key] = price_value
+            cleaned[key] = prices
+    return cleaned
 
 
 class Settings(BaseSettings):
@@ -143,6 +252,11 @@ class Settings(BaseSettings):
     # USD per million tokens for every model the app may call, as decimal
     # strings. An unknown model must fail at startup instead of billing zero.
     MODEL_PRICES: dict[str, dict[str, str]]
+    # Optional OpenRouter ``provider`` routing object sent with every model
+    # request. Empty means send nothing and keep OpenRouter's default routing.
+    OPENROUTER_PROVIDER_PREFS: Annotated[dict[str, Any], NoDecode] = Field(
+        default_factory=dict
+    )
     # Production refuses zero prices (except :free models) unless this is
     # explicitly set; every environment warns when the configured LLM would
     # bill at zero.
@@ -291,6 +405,28 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().lower()
         return value
+
+    @field_validator("OPENROUTER_PROVIDER_PREFS", mode="before")
+    @classmethod
+    def parse_openrouter_provider_prefs(cls, value):
+        if value is None:
+            return {}
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return {}
+            try:
+                value = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "OPENROUTER_PROVIDER_PREFS must be a valid JSON object: "
+                    f"{exc.msg}."
+                ) from exc
+        if not isinstance(value, dict):
+            raise ValueError(
+                "OPENROUTER_PROVIDER_PREFS must be a JSON object (dict)."
+            )
+        return _validate_openrouter_provider_prefs(value)
 
     @field_validator("CREDIT_PACKS", mode="before")
     @classmethod
@@ -447,6 +583,31 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _check_openrouter_provider_prefs(self) -> "Settings":
+        """Refuse a provider price cap above what the app bills."""
+        max_price = self.OPENROUTER_PROVIDER_PREFS.get("max_price")
+        if not max_price:
+            return self
+        llm_prices = self.MODEL_PRICES.get(self.LLM, {})
+        for price_key, model_key in (
+            ("prompt", "input_per_mtok_usd"),
+            ("completion", "output_per_mtok_usd"),
+        ):
+            if price_key not in max_price or model_key not in llm_prices:
+                continue
+            cap = Decimal(str(max_price[price_key]))
+            billed = Decimal(str(llm_prices[model_key]))
+            if cap > billed:
+                raise ValueError(
+                    f"OPENROUTER_PROVIDER_PREFS.max_price.{price_key} "
+                    f"({max_price[price_key]}) is higher than the billed "
+                    f"MODEL_PRICES[{self.LLM!r}].{model_key} "
+                    f"({llm_prices[model_key]}); a provider could cost more "
+                    "than the app bills."
+                )
+        return self
+
+    @model_validator(mode="after")
     def _check_credit_packs(self) -> "Settings":
         seen: set[str] = set()
         for pack in self.CREDIT_PACKS:
@@ -575,6 +736,16 @@ class Settings(BaseSettings):
                             "real price, use a :free model id, or set "
                             "ALLOW_ZERO_PRICES=true to bill this model at zero."
                         )
+
+        if not self.ALLOW_ZERO_PRICES and not self.OPENROUTER_PROVIDER_PREFS.get(
+            "max_price"
+        ):
+            logger.warning(
+                "OPENROUTER_PROVIDER_PREFS has no max_price while "
+                "APP_ENV=production and ALLOW_ZERO_PRICES is false; OpenRouter "
+                "provider prices are uncapped and a provider could cost more "
+                "than the billed MODEL_PRICES."
+            )
         return self
 
 

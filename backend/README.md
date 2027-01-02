@@ -217,6 +217,19 @@ The startup check compares `EMBEDDING_DIMENSIONS` with the actual `document_chun
 - If reasoning controls are needed later, add an explicit, validated setting and document the supported models. Do not hard-code provider-specific fields in the graph module.
 - **One reply is capped by `MAX_OUTPUT_TOKENS_PER_CALL` (default `2048`, minimum `64`).** `ChatOpenAI` receives it as `max_tokens`; `langchain-openai` 1.8.6 serializes that as `max_completion_tokens`, which OpenRouter accepts. When the provider reports `finish_reason == "length"` on a final answer with no tool call, the stream appends `[Response cut off at the configured length limit.]` as a visible chunk. The stored assistant message ends with the same text, so replay matches the live turn. A length-limited tool call gets no notice; the graph handles the call normally.
 
+### OpenRouter provider routing and price cap
+
+By default OpenRouter load-balances each request across every provider serving the model, and those providers can charge different prices. The app bills from `MODEL_PRICES`, so routing to a provider priced above that table would make a turn cost more than the user is billed. `OPENROUTER_PROVIDER_PREFS` is an optional JSON object sent as the request's `provider` object (`extra_body={"provider": ...}`). Empty is the default and sends no `provider` field, leaving OpenRouter's default routing unchanged. `order`, `only`, `ignore`, `sort`, `data_collection`, `zdr`, `quantizations` and `require_parameters` constrain provider selection; `allow_fallbacks` controls whether OpenRouter may fall back to another provider when the first choice is unavailable. See OpenRouter's provider-routing documentation for the key semantics.
+
+`max_price` caps provider prices in USD per million tokens — the same unit as `MODEL_PRICES` — with `prompt`, `completion` and optionally `request`. It exists so a routed provider cannot cost more than the app bills. Startup refuses `max_price.prompt` or `max_price.completion` when it is **higher** than the configured `LLM` entry in `MODEL_PRICES` (the error names both values); a lower or equal cap is allowed (a lower cap overcharges slightly instead of under-billing). In production, leaving `max_price` unset while `ALLOW_ZERO_PRICES=false` logs a WARNING that provider prices are uncapped. Set `MODEL_PRICES` to the model's list/peak price, never a temporary promo price, and use a fixed model id (never a `~...-latest` alias) because billing is keyed by the exact id.
+
+If no provider satisfies the constraints, OpenRouter returns an error. That uses the existing model-failure path: the user sees the generic stream error and the call is not charged. Keep the cap at or above the typical price range so routable providers are not all excluded. Recommended example:
+
+```dotenv
+MODEL_PRICES = {"deepseek/deepseek-v4.1-flash-1214": {"input_per_mtok_usd": "0.15", "output_per_mtok_usd": "0.60"}}
+OPENROUTER_PROVIDER_PREFS = {"max_price": {"prompt": 0.15, "completion": 0.60}, "data_collection": "deny", "require_parameters": true, "allow_fallbacks": true}
+```
+
 ## Credits and billing
 
 Stored amounts are signed integer credit units (`BIGINT`), never floating point. At the default scale one unit is $0.000001 of provider spend before markup (`CREDIT_UNITS_PER_USD=1_000_000`), and one user-facing credit is 10,000 units, or $0.01 of charged value at `MARKUP=1`. `credit_accounts` holds one row per user and `credit_ledger` is append-only; the account update and its ledger row are written in one transaction, with the account row locked `FOR UPDATE`. Ledger rows are idempotent per `(kind, ref)`. `usage` and `reversal` entries are non-positive, `grant`/`purchase`/`refund` are non-negative, and `adjustment` may be either sign. `GET /billing/balance`, `GET /billing/ledger` and the admin-only `POST /admin/credits/grant` expose the account. An admin grant uses the caller's idempotency key as `ref` and returns `409` if that key already belongs to another user. Ledger responses return signed units, decimal credit strings and a whitelisted summary, never raw metadata. Billing reads are limited to 60 requests/minute per user.
@@ -238,6 +251,7 @@ With the per-run reservation, the operator's worst-case loss on a single run is 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `MODEL_PRICES` | required | JSON map of model id to `{"input_per_mtok_usd": "...", "output_per_mtok_usd": "..."}` decimal strings. The configured `LLM` must have an entry or startup fails. |
+| `OPENROUTER_PROVIDER_PREFS` | `{}` | Optional OpenRouter `provider` routing JSON (`max_price` caps prompt/completion prices in USD per million tokens). Empty sends no `provider` field; a cap above the billed `MODEL_PRICES` refuses startup. See "OpenRouter provider routing and price cap". |
 | `CREDIT_UNITS_PER_USD` | `1000000` | Credit units equivalent to one US dollar of provider spend before markup (one unit = $0.000001). |
 | `CREDIT_UNITS_PER_CREDIT` | `10000` | Credit units in one user-facing credit: $0.01 at `MARKUP=1` (display conversion only). |
 | `MARKUP` | `1.0` | Decimal multiplier applied to the computed LLM cost. Values below `1` log a startup warning because usage is sold below provider cost. |
