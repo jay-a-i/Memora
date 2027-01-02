@@ -164,6 +164,9 @@ jobs:
           # satisfied for CI while the LLM is never actually called.
           sed -i 's|^LLM =.*|LLM = ci/model:free|' /tmp/app.env
           sed -i 's|^MODEL_PRICES =.*|MODEL_PRICES = {"ci/model:free": {"input_per_mtok_usd": "0", "output_per_mtok_usd": "0"}}|' /tmp/app.env
+          # The example cap matches the recommended model's price; clear it
+          # for this zero-priced :free model or startup refuses the cap.
+          sed -i 's|^OPENROUTER_PROVIDER_PREFS =.*|OPENROUTER_PROVIDER_PREFS = {}|' /tmp/app.env
           sed -i 's|^EMBEDDING_MODEL =.*|EMBEDDING_MODEL = ci-test-secret|' /tmp/app.env
 
       # Docker's --env-file parser rejects the app's KEY = value spelling
