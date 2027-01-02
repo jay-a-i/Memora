@@ -13,9 +13,12 @@ import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
+import agent._loop as loop
 from api.v1.endpoints import chat as chat_endpoints
 from api.v1.utils.for_chat_api import _session_locks
 from db import ChatMessage, ChatSession
@@ -457,4 +460,84 @@ async def test_a_provider_error_before_any_text_settles_zero(monkeypatch):
     assert len(recorder.calls) == 1
     assert recorder.calls[0]["units"] == 0
     assert recorder.calls[0]["meta"]["usage"]["llm"] == []
+    assert run_limiter.active_for(user.id) == 0
+
+
+class FailingLlmGraph:
+    """Runs the real llm_node so its provider-error path is exercised."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def aget_state(self, _config):
+        return SimpleNamespace(values={"messages": []}, next=())
+
+    async def astream(self, *_args, context=None, **_kwargs):
+        runtime = SimpleNamespace(
+            context=context,
+            stream_writer=lambda _event: None,
+        )
+        await loop.llm_node(
+            {"messages": [HumanMessage(content="Hello")]},
+            runtime,
+        )
+        if False:
+            yield None
+
+
+async def test_openrouter_no_provider_error_is_generic_and_free(monkeypatch):
+    user = make_user(email_verified_at=datetime.now(UTC))
+    db, session = _start(user)
+    recorder = SettlementRecorder(db)
+    monkeypatch.setattr(chat_endpoints, "_settle_in_new_session", recorder)
+
+    request = httpx.Request(
+        "POST", "https://openrouter.ai/api/v1/chat/completions"
+    )
+    response = httpx.Response(
+        404,
+        request=request,
+        json={
+            "error": {
+                "message": (
+                    "No endpoints found that satisfy your provider preferences"
+                ),
+                "code": 404,
+            }
+        },
+    )
+    error = openai.NotFoundError(
+        "Error code: 404 - No endpoints found that satisfy your provider preferences",
+        response=response,
+        body=response.json(),
+    )
+
+    class NoProviderModel:
+        async def ainvoke(self, _messages, **_kwargs):
+            raise error
+
+    monkeypatch.setattr(loop, "llm", NoProviderModel())
+    graph = FailingLlmGraph(error)
+
+    response = await chat_endpoints.chat_stream(
+        payload=_payload(session, str(uuid.uuid4())),
+        request=_request(graph),
+        current_user=user,
+        db_session=db,
+    )
+    frames = await _consume(response)
+    events = _events(frames)
+
+    errors = [event for event in events if event["type"] == "error"]
+    assert len(errors) == 1
+    assert errors[0]["message"] == (
+        "An internal error occurred while processing this request."
+    )
+    assert all("No endpoints" not in frame for frame in frames)
+    assert all(event["type"] != "chunk" for event in events)
+    assert frames[-1] == "data: [DONE]\n\n"
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["units"] == 0
+    assert recorder.calls[0]["meta"]["usage"]["llm"] == []
+    assert db.rollbacks >= 1
     assert run_limiter.active_for(user.id) == 0

@@ -56,6 +56,7 @@ TEST_ENV = {
     "LLM": "test/llm",
     "EMBEDDING_MODEL": "test/embedding",
     "MODEL_PRICES": '{"test/llm": {"input_per_mtok_usd": "1", "output_per_mtok_usd": "2"}}',
+    "OPENROUTER_PROVIDER_PREFS": "",
     "CREDIT_UNITS_PER_USD": "1000000",
     "CREDIT_UNITS_PER_CREDIT": "10000",
     "MARKUP": "1.0",
